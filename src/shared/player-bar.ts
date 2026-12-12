@@ -24,3 +24,11 @@ export const BAR_ADDONS: BarAddon[] = [
 export function barAddonOf(pluginId: string): BarAddon | undefined {
   return BAR_ADDONS.find((a) => a.plugins.includes(pluginId))
 }
+
+// Electron's lyrics button belongs to the lyrics plugin, not to the quick-action cluster.
+export const QUICK_ACTIONS = [
+  { key: 'miniPlayer', action: 'mini-player', label: 'Mini player', plugins: ['mini-player'] },
+  { key: 'equalizer', action: 'eq', label: 'Equalizer & sound', plugins: ['equalizer', 'sound'] },
+  { key: 'sleepTimer', action: 'sleep', label: 'Sleep timer', plugins: ['sleep-timer'] },
+  { key: 'devices', action: 'devices', label: 'Devices', plugins: ['other-devices'] }
+]

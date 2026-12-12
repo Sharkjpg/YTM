@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 export interface BarConfig {
+  actions?: string[]
   quickButtons: boolean
   qualityBadge: boolean
   statusPill: boolean
@@ -52,7 +53,11 @@ export function playerBarBridge(describe: (codecs: string) => string): void {
     b.title = title
     b.setAttribute('aria-label', title)
     b.appendChild(svg(path))
-    b.addEventListener('click', () => send(action))
+    b.dataset.action = action
+    b.addEventListener('click', (e) => {
+      e.stopPropagation()
+      send(action)
+    })
     return b
   }
 
@@ -64,20 +69,22 @@ export function playerBarBridge(describe: (codecs: string) => string): void {
   const label = doc.createElement('span')
   label.className = 'ytmd-status-text'
   pill.append(dot, label)
-  pill.addEventListener('click', () => {
-    if (pill.classList.contains('elsewhere')) send('continue-remote')
+  pill.addEventListener('click', (event) => {
+    if (!pill.classList.contains('elsewhere')) return
+    event.stopPropagation()
+    send('continue-remote')
   })
 
   // ---- quick buttons (all Material-style filled glyphs on a 24px grid, rendered at 20px)
   const group = doc.createElement('div')
   group.className = 'ytmd-bar-actions'
-  group.append(
-    pill,
+  const buttons = [
     button('Mini player', 'M19 7H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2zm0 10H5V9h14v8zm-6-3h5v-3h-5v3z', 'mini-player'),
     button('Equalizer & sound', 'M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z', 'eq'),
     button('Sleep timer', 'M12.3 3a9 9 0 1 0 8.7 11.4A7 7 0 0 1 12.3 3z', 'sleep'),
     button('Devices & integrations', 'M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-5v2h2v2H9v-2h2v-2H6a2 2 0 0 1-2-2V6zm2 0v9h12V6H6z', 'devices', true)
-  )
+  ]
+  group.append(pill, ...buttons)
 
   // ---- quality badge
   const badge = doc.createElement('span')
@@ -92,14 +99,21 @@ export function playerBarBridge(describe: (codecs: string) => string): void {
     }
   }
 
+  // A destroyed instance must never touch the page again: refreshes queued by focus/navigation events (setTimeout) can
+  // still fire after destroy(), and a re-mounted cluster would be orphaned (no bridge left to remove it).
+  let destroyed = false
+  // Nodes left behind by an older instance that lost its bridge reference would sit next to ours forever.
+  guarded(() => doc.querySelectorAll('.ytmd-bar-actions, .ytmd-quality').forEach((n) => n.remove()))
+
   const mount = (): void => {
+    if (destroyed) return
     guarded(() => {
-      const host = doc.querySelector('ytmusic-player-bar .right-controls-buttons')
+      const host = doc.querySelector('ytmusic-player-bar .right-controls-buttons, ytmusic-miniplayer .ytMusicMiniPlayerRightSection')
       if (cfg.quickButtons && host && !group.isConnected) host.insertBefore(group, host.firstChild)
       if (!cfg.quickButtons && group.isConnected) group.remove()
     })
     guarded(() => {
-      const left = doc.querySelector('ytmusic-player-bar .left-controls')
+      const left = doc.querySelector('ytmusic-player-bar .left-controls, ytmusic-miniplayer .ytMusicMiniPlayerLeftSection')
       if (cfg.qualityBadge && left && !badge.isConnected) left.appendChild(badge)
       if (!cfg.qualityBadge && badge.isConnected) badge.remove()
     })
@@ -109,12 +123,7 @@ export function playerBarBridge(describe: (codecs: string) => string): void {
     guarded(hideNativeSlider)
   }
 
-  /**
-   * Dead space on the bar must be inert. YouTube Music's own bar toggles the player page when any non-interactive part of
-   * it is tapped, and wheel / drag gestures over it chain through to the page scrolling behind it. Capture-phase guards
-   * on the document swallow exactly those, and let everything interactive (buttons, the scrubber, volume, the title,
-   * artist links, artwork and our own cluster) through untouched.
-   */
+  // Keep wheel and drag gestures local; playerBridge handles surface clicks.
   const INTERACTIVE =
     'button, a[href], input, select, textarea, [role="button"], [role="slider"], [role="menu"], [role="menuitem"], [role="listbox"], [role="option"], ' +
     'tp-yt-paper-icon-button, tp-yt-paper-slider, tp-yt-paper-button, yt-icon-button, ytmusic-menu-renderer, ytmusic-like-button-renderer, ' +
@@ -131,19 +140,12 @@ export function playerBarBridge(describe: (codecs: string) => string): void {
     }
     return inBar
   }
-  const onBarClick = (e: Event): void => {
-    if (!inDeadSpace(e)) return
-    e.stopImmediatePropagation() // before the page's own handler can open or toggle the player page
-    e.preventDefault()
-  }
   const onBarWheel = (e: Event): void => {
     if (inDeadSpace(e) && e.cancelable) e.preventDefault() // the bar never scrolls what is behind it
   }
   const onBarDrag = (e: Event): void => {
     if (inDeadSpace(e)) e.preventDefault() // no text selection / drag ghost from the bar's blank space
   }
-  doc.addEventListener('click', onBarClick, true)
-  doc.addEventListener('dblclick', onBarClick, true)
   doc.addEventListener('wheel', onBarWheel, { capture: true, passive: false })
   doc.addEventListener('mousedown', onBarDrag, true)
   doc.addEventListener('dragstart', onBarDrag, true)
@@ -354,6 +356,7 @@ export function playerBarBridge(describe: (codecs: string) => string): void {
 
   let lastQuality = 0
   const update = (): void => {
+    if (destroyed) return
     mount()
     guarded(() => {
       const video = doc.querySelector('video') as HTMLVideoElement | null
@@ -427,7 +430,7 @@ export function playerBarBridge(describe: (codecs: string) => string): void {
    *     whenever the cluster goes missing;
    *  3. re-checks on every page transition, tab visibility change, focus and bfcache restore.
    */
-  const mounted = (): boolean => group.isConnected && (!cfg.qualityBadge || badge.isConnected)
+  const mounted = (): boolean => (!cfg.quickButtons || group.isConnected) && (!cfg.qualityBadge || badge.isConnected)
   let scheduled: any = null
   const schedule = (): void => {
     if (scheduled) return
@@ -458,6 +461,7 @@ export function playerBarBridge(describe: (codecs: string) => string): void {
   let delay = 150
   const retry = (): void => {
     retryTimer = null
+    if (destroyed) return
     mount()
     if (mounted()) {
       delay = 150
@@ -502,21 +506,23 @@ export function playerBarBridge(describe: (codecs: string) => string): void {
     },
     setConfig(next: Partial<BarConfig>): void {
       cfg = {
+        actions: next.actions ?? cfg.actions,
         quickButtons: next.quickButtons === undefined ? cfg.quickButtons : !!next.quickButtons,
         qualityBadge: next.qualityBadge === undefined ? cfg.qualityBadge : !!next.qualityBadge,
         statusPill: next.statusPill === undefined ? cfg.statusPill : !!next.statusPill
       }
+      const visible = buttons.filter(b => !cfg.actions || cfg.actions.includes(b.dataset.action))
+      group.replaceChildren(pill, ...visible)
       lastQuality = 0
       update()
     },
     destroy(): void {
+      destroyed = true
       disarmHeartbeat()
       observer.disconnect()
       for (const name of MEDIA_EVENTS) doc.removeEventListener(name, onMedia, true)
       if (retryTimer) w.clearTimeout(retryTimer)
       if (scheduled) w.clearTimeout(scheduled)
-      doc.removeEventListener('click', onBarClick, true)
-      doc.removeEventListener('dblclick', onBarClick, true)
       doc.removeEventListener('wheel', onBarWheel, true)
       doc.removeEventListener('mousedown', onBarDrag, true)
       doc.removeEventListener('dragstart', onBarDrag, true)

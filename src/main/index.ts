@@ -159,6 +159,7 @@ async function bootstrap(): Promise<void> {
     settings,
     plugins: {
       list: () => plugins?.list() ?? [],
+      onChanged: (cb) => plugins!.onChanged(cb),
       setEnabled: async (id, enabled) => void (await plugins?.setEnabled(id, enabled)),
       setSettings: (id, patch) => plugins?.setSettings(id, patch)
     },

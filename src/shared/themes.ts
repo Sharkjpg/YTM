@@ -1,3 +1,5 @@
+import playerBarCss from './player-bar.css?raw'
+
 /**
  * Theme catalog + CSS generation for the Appearance plugin. Pure and shared: the main process
  * builds the variables, the YouTube page and our own React windows consume them.
@@ -531,7 +533,7 @@ ytmusic-player-expanding-menu, ytmusic-info-panel-overview-view-model {
 
 /* 2d. Hover states and accent glow. */
 ytmusic-responsive-list-item-renderer:hover, ytmusic-two-row-item-renderer:hover { background: var(--ytmd-bg-surface-glass) !important; }
-ytmusic-player-bar .play-pause-button, ytmusic-player-bar #like-button-renderer { filter: drop-shadow(0 0 6px var(--ytmd-accent-glow)); }
+
 
 html {
   transition: --ytmd-ambient-a 1.6s ease, --ytmd-ambient-b 1.6s ease, --ytmd-ambient-c 1.6s ease;
@@ -570,22 +572,22 @@ html[data-ytmd-hidden] ytmusic-nav-bar, html[data-ytmd-hidden] ytmusic-player-ba
 html[data-ytmd-scale] { font-size: calc(var(--ytmd-base-font, 16px) * var(--ytmd-font-scale, 1)) !important; }
 
 /* ---------- floating glass player bar */
-html[data-ytmd-bar="glass"] ytmusic-player-bar {
+html[data-ytmd-bar="glass"] :is(ytmusic-player-bar, ytmusic-miniplayer) {
   left: 12px !important; right: 12px !important; bottom: 10px !important; width: auto !important;
-  border-radius: 18px !important; border: 1px solid var(--ytmd-border) !important; overflow: visible !important;
-  background: var(--ytm-surface) !important;
+  border-radius: 14px !important; border: 1px solid var(--ytmd-border) !important; overflow: visible !important;
+  background: color-mix(in srgb, var(--ytm-surface) 35%, var(--ytmd-surface)) !important;
   -webkit-backdrop-filter: blur(min(var(--ytmd-glass-blur), 14px)) !important; backdrop-filter: blur(min(var(--ytmd-glass-blur), 14px)) !important;
-  box-shadow: 0 8px 24px rgba(0,0,0,.42), 0 0 32px -12px var(--ytm-glow) !important;
+  box-shadow: 0 6px 20px rgba(0,0,0,.32) !important;
 }
 html[data-ytmd-bar="glass"] ytmusic-player-bar #progress-bar { left: 18px !important; right: 18px !important; width: auto !important; }
 
 /* ---------- thicker, hover-scrubbable progress bar + live timestamp preview */
 ytmusic-player-bar #progress-bar {
-  --paper-slider-height: 4px; --paper-slider-active-color: var(--ytm-accent); --paper-slider-knob-color: var(--ytm-accent);
+  --paper-slider-height: 3px; --paper-slider-active-color: var(--ytm-accent); --paper-slider-knob-color: var(--ytm-accent);
   --paper-slider-knob-start-color: var(--ytm-accent); --paper-slider-container-color: rgba(255,255,255,.14);
   transition: --paper-slider-height .15s ease;
 }
-ytmusic-player-bar #progress-bar:hover { --paper-slider-height: 8px; }
+ytmusic-player-bar #progress-bar:hover { --paper-slider-height: 5px; }
 ytmusic-player-bar #progress-bar #sliderBar, ytmusic-player-bar #progress-bar #progressContainer { border-radius: 99px; }
 ytmusic-player-bar #hover-time-info {
   background: rgba(20,20,24,.82) !important; color: #fff !important; padding: 3px 8px !important; border-radius: 8px !important;
@@ -593,10 +595,7 @@ ytmusic-player-bar #hover-time-info {
   pointer-events: none;
 }
 
-/* ---------- album art thumbnail grows on hover */
-ytmusic-player-bar .thumbnail-image-wrapper { transition: transform .22s cubic-bezier(.2,.8,.2,1), box-shadow .22s ease; transform-origin: left bottom; position: relative; z-index: 2; border-radius: 8px; }
-ytmusic-player-bar .thumbnail-image-wrapper:hover { transform: scale(2.6); box-shadow: 0 12px 36px rgba(0,0,0,.6); z-index: 10; }
-ytmusic-player-bar .thumbnail-image-wrapper img { border-radius: 8px; }
+${playerBarCss}
 
 /* ---------- sidebar: compact + decluttered (kinds are tagged on the entries by the theme bridge) */
 html[data-ytmd-compact="1"] ytmusic-guide-entry-renderer tp-yt-paper-item, html[data-ytmd-compact="1"] ytmusic-guide-entry-renderer #items { min-height: 36px !important; }

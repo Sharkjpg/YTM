@@ -125,6 +125,13 @@ describe('themes', () => {
     expect(buildVars({ ...APPEARANCE_DEFAULTS, theme: 'synthwave' }, ambient)['--ytmd-accent']).toBe('#ff2fd0')
   })
 
+  it('keeps the cover inside the bar and reserves room for track metadata', () => {
+    const css = buildBaseCss()
+    expect(css).not.toContain('scale(2.6)')
+    expect(css).toContain('.thumbnail-image-wrapper:hover { transform: none !important;')
+    expect(css).toContain('ytmusic-player-bar .middle-controls { flex: 1 1 0 !important;')
+  })
+
   it('base CSS themes the whole app: every hardcoded #030303 / #212121 surface is re-pointed at a token', () => {
     const css = buildBaseCss()
     for (const sel of [

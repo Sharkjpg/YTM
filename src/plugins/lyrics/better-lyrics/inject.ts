@@ -472,7 +472,10 @@ export function betterLyricsBridge(h: BridgeHelpers): void {
   toggle.addEventListener('click', () => setBetter(!better, true))
   theaterBtn.addEventListener('click', () => setTheater(!theater))
   closeBtn.addEventListener('click', () => setTheater(false))
-  barButton.addEventListener('click', () => setTheater(!theater))
+  barButton.addEventListener('click', (event: MouseEvent) => {
+    event.stopPropagation()
+    setTheater(!theater)
+  })
 
   const onKey = (e: KeyboardEvent): void => {
     if (e.key === 'Escape' && theater) {
@@ -486,7 +489,7 @@ export function betterLyricsBridge(h: BridgeHelpers): void {
   // ------------------------------------------------------------------ placement / visibility
   const ensureBarButton = (): void => {
     if (barButton.isConnected) return
-    const host = doc.querySelector('ytmusic-player-bar .right-controls-buttons')
+    const host = doc.querySelector('ytmusic-player-bar .right-controls-buttons, ytmusic-miniplayer .ytMusicMiniPlayerRightSection')
     if (!host) return
     const anchor = host.querySelector('.expand-button')
     host.insertBefore(barButton, anchor || null)
@@ -549,7 +552,7 @@ export function betterLyricsBridge(h: BridgeHelpers): void {
     let rect: { left: number; top: number; width: number; height: number } | null = null
     if (theater) {
       const nav = doc.querySelector('ytmusic-nav-bar')
-      const bar = doc.querySelector('ytmusic-player-bar')
+      const bar = doc.querySelector('ytmusic-player-bar, ytmusic-miniplayer')
       void nav // theater covers the top bar too (edge to edge); only the player bar stays reachable
       const top = 0
       const bottom = bar ? bar.getBoundingClientRect().top : w.innerHeight

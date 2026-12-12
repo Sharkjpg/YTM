@@ -2,6 +2,23 @@
   if (window.__ytmdBridgeLoaded) return;
   window.__ytmdBridgeLoaded = true;
 
+  // Delegate to the native arrow so page state, history and animations stay in sync.
+  document.addEventListener('click', (event) => {
+    if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+    for (const node of event.composedPath()) {
+      if (!(node instanceof Element)) continue
+      if (node.localName === 'ytmusic-player-bar') {
+        const arrow = node.querySelector('.toggle-player-page-button button, button.toggle-player-page-button')
+        if (!(arrow instanceof HTMLButtonElement) || arrow.disabled) return
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        arrow.click()
+        return
+      }
+      if (node.matches('button, a[href], input, select, textarea, [role="button"], [role="slider"], [role="menuitem"], yt-icon-button, tp-yt-paper-icon-button, tp-yt-paper-slider, ytmusic-menu-renderer, ytmusic-like-button-renderer, ytmusic-play-pause-button-renderer, .next-button, .previous-button, .toggle-player-page-button, #progress-bar, #volume-slider, #expand-volume-slider, #ytmd-status.elsewhere')) return
+    }
+  }, true)
+
   const post = (kind, payload) => {
     try {
       if (window.chrome && window.chrome.webview) {
@@ -53,9 +70,9 @@
       'ytmusic-player-bar [aria-label^="Repeat"]'
     ],
     slider: ['ytmusic-player-bar #volume-slider', 'ytmusic-player-bar tp-yt-paper-slider.volume-slider'],
-    title: ['ytmusic-player-bar .title', 'ytmusic-player-bar yt-formatted-string.title'],
-    byline: ['ytmusic-player-bar .byline', 'ytmusic-player-bar yt-formatted-string.byline'],
-    art: ['ytmusic-player-bar img.image', '#song-image img', 'ytmusic-player-bar #thumbnail img']
+    title: ['ytmusic-player-bar .title', 'ytmusic-miniplayer .ytmusicTrackInfoTitle', 'ytmusic-player-bar yt-formatted-string.title'],
+    byline: ['ytmusic-player-bar .byline', 'ytmusic-miniplayer .ytmusicTrackInfoByline', 'ytmusic-player-bar yt-formatted-string.byline'],
+    art: ['ytmusic-player-bar img.image', 'ytmusic-miniplayer ytmusic-track-info img', '#song-image img', 'ytmusic-player-bar #thumbnail img']
   };
 
   const q = (selectors) => {
@@ -565,7 +582,7 @@
   };
   const mountBar = () => {
     try {
-      const host = document.querySelector('ytmusic-player-bar .right-controls-buttons');
+      const host = document.querySelector('ytmusic-player-bar .right-controls-buttons, ytmusic-miniplayer .ytMusicMiniPlayerRightSection');
       if (barButtons.length && host && barGroup.parentNode !== host) host.insertBefore(barGroup, host.firstChild);
       if (!barButtons.length && barGroup.isConnected) barGroup.remove();
     } catch (_) {}

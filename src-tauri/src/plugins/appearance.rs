@@ -186,15 +186,14 @@ pub fn apply_ytm_styles(app: &AppHandle, settings: &SettingsStore) {
         css.push_str("html, body, ytmusic-app { background: var(--ytmd-bg) !important; }\n");
         if player_bar == "glass" {
             css.push_str(
-                "ytmusic-player-bar { left: 12px !important; right: 12px !important; bottom: 10px !important; width: auto !important; border-radius: 18px !important; border: 1px solid var(--ytmd-line) !important; overflow: visible !important; background: var(--ytm-surface) !important; -webkit-backdrop-filter: blur(20px) saturate(1.35) !important; backdrop-filter: blur(20px) saturate(1.35) !important; box-shadow: 0 10px 34px rgba(0,0,0,.45), 0 0 40px -12px var(--ytm-glow) !important; }\n\
-                 ytmusic-player-bar #progress-bar { left: 18px !important; right: 18px !important; width: auto !important; --paper-slider-height: 4px; --paper-slider-active-color: var(--ytm-accent); --paper-slider-knob-color: var(--ytm-accent); }\n\
-                 ytmusic-player-bar #progress-bar:hover { --paper-slider-height: 8px; }\n",
+                ":is(ytmusic-player-bar, ytmusic-miniplayer) { left: 12px !important; right: 12px !important; bottom: 10px !important; width: auto !important; border-radius: 14px !important; border: 1px solid var(--ytmd-line) !important; overflow: visible !important; background: color-mix(in srgb, var(--ytm-surface) 35%, var(--ytmd-surface)) !important; -webkit-backdrop-filter: blur(20px) saturate(1.35) !important; backdrop-filter: blur(20px) saturate(1.35) !important; box-shadow: 0 6px 20px rgba(0,0,0,.32) !important; }\n\
+                 ytmusic-player-bar #progress-bar { left: 18px !important; right: 18px !important; width: auto !important; --paper-slider-height: 3px; --paper-slider-active-color: var(--ytm-accent); --paper-slider-knob-color: var(--ytm-accent); }\n\
+                 ytmusic-player-bar #progress-bar:hover { --paper-slider-height: 5px; }\n",
             );
         }
+        css.push_str(include_str!("../../../src/shared/player-bar.css"));
         css.push_str(
-            "ytmusic-player-bar .thumbnail-image-wrapper { transition: transform .22s cubic-bezier(.2,.8,.2,1), box-shadow .22s ease; transform-origin: left bottom; border-radius: 8px; }\n\
-             ytmusic-player-bar .thumbnail-image-wrapper:hover { transform: scale(2.6); box-shadow: 0 12px 36px rgba(0,0,0,.6); z-index: 10; }\n\
-             * { scrollbar-width: thin !important; scrollbar-color: transparent transparent !important; }\n\
+            "* { scrollbar-width: thin !important; scrollbar-color: transparent transparent !important; }\n\
              *:hover { scrollbar-color: rgba(255,255,255,0.28) transparent !important; }\n",
         );
         if compact_sidebar {

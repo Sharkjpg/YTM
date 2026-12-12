@@ -19,6 +19,23 @@ export function playerBridge(): void {
   const w = window as any
   if (w.__ytmd) return
 
+  // Delegate to the native arrow so page state, history and animations stay in sync.
+  document.addEventListener('click', (event) => {
+    if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+    for (const node of event.composedPath()) {
+      if (!(node instanceof Element)) continue
+      if (node.localName === 'ytmusic-player-bar') {
+        const arrow = node.querySelector('.toggle-player-page-button button, button.toggle-player-page-button')
+        if (!(arrow instanceof HTMLButtonElement) || arrow.disabled) return
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        arrow.click()
+        return
+      }
+      if (node.matches('button, a[href], input, select, textarea, [role="button"], [role="slider"], [role="menuitem"], yt-icon-button, tp-yt-paper-icon-button, tp-yt-paper-slider, ytmusic-menu-renderer, ytmusic-like-button-renderer, ytmusic-play-pause-button-renderer, .next-button, .previous-button, .toggle-player-page-button, #progress-bar, #volume-slider, #expand-volume-slider, #ytmd-status.elsewhere')) return
+    }
+  }, true)
+
   const STATE_EVENT = '__ytmd:state'
 
   // ---------------------------------------------------------------- selectors
@@ -65,9 +82,9 @@ export function playerBridge(): void {
       'ytmusic-player-bar [aria-label^="Repeat"]'
     ],
     slider: ['ytmusic-player-bar #volume-slider', 'ytmusic-player-bar tp-yt-paper-slider.volume-slider'],
-    title: ['ytmusic-player-bar .title', 'ytmusic-player-bar yt-formatted-string.title'],
-    byline: ['ytmusic-player-bar .byline', 'ytmusic-player-bar yt-formatted-string.byline'],
-    art: ['ytmusic-player-bar img.image', '#song-image img', 'ytmusic-player-bar #thumbnail img']
+    title: ['ytmusic-player-bar .title', 'ytmusic-miniplayer .ytmusicTrackInfoTitle', 'ytmusic-player-bar yt-formatted-string.title'],
+    byline: ['ytmusic-player-bar .byline', 'ytmusic-miniplayer .ytmusicTrackInfoByline', 'ytmusic-player-bar yt-formatted-string.byline'],
+    art: ['ytmusic-player-bar img.image', 'ytmusic-miniplayer ytmusic-track-info img', '#song-image img', 'ytmusic-player-bar #thumbnail img']
   }
 
   const q = (selectors: string[]): Element | null => {
@@ -174,11 +191,11 @@ export function playerBridge(): void {
 
   // The player bar carries the queue modes as attributes: `shuffle-on` (present when on) and `repeat-mode` (NONE | ALL | ONE).
   const readShuffle = (): boolean => {
-    const bar = document.querySelector('ytmusic-player-bar')
+    const bar = document.querySelector('ytmusic-player-bar, ytmusic-miniplayer')
     return !!bar && bar.hasAttribute('shuffle-on')
   }
   const readRepeat = (): 'NONE' | 'ALL' | 'ONE' => {
-    const bar = document.querySelector('ytmusic-player-bar')
+    const bar = document.querySelector('ytmusic-player-bar, ytmusic-miniplayer')
     const mode = bar ? bar.getAttribute('repeat-mode') : null
     return mode === 'ALL' || mode === 'ONE' ? mode : 'NONE'
   }
@@ -330,14 +347,14 @@ export function playerBridge(): void {
 
   const hookBar = (): void => {
     if (observedBar && observedBar.isConnected) return
-    const bar = document.querySelector('ytmusic-player-bar')
+    const bar = document.querySelector('ytmusic-player-bar, ytmusic-miniplayer')
     if (bar) {
       attachBar(bar)
       return
     }
     if (waitForBar) return
     waitForBar = new MutationObserver(() => {
-      const found = document.querySelector('ytmusic-player-bar')
+      const found = document.querySelector('ytmusic-player-bar, ytmusic-miniplayer')
       if (!found) return
       if (waitForBar) waitForBar.disconnect()
       waitForBar = null

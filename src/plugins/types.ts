@@ -7,6 +7,7 @@ import type { PluginInfo, SettingField, SettingValue } from '../shared/types'
 /** Lets one plugin read or change another plugin's switches (e.g. the API turning the equalizer on). */
 export interface PluginControl {
   list(): PluginInfo[]
+  onChanged(cb: (plugins: PluginInfo[]) => void): () => void
   setEnabled(id: string, enabled: boolean): Promise<void>
   setSettings(id: string, patch: Record<string, SettingValue>): void
 }

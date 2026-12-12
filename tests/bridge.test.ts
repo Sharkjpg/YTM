@@ -81,6 +81,25 @@ beforeEach(() => {
 })
 
 describe('player bridge (in-page)', () => {
+  it('routes bar surface clicks through the native player arrow once, not links, sliders or controls', () => {
+    setupDom()
+    const bar = document.querySelector('ytmusic-player-bar')!
+    bar.insertAdjacentHTML('beforeend', `<div class="toggle-player-page-button"><button></button></div>
+      <img><a href="#artist">Artist</a><button class="ytmd-bar-btn"><span></span></button><div id="progress-bar"></div>`)
+    const toggle = vi.fn()
+    bar.querySelector('.toggle-player-page-button button')!.addEventListener('click', toggle)
+    inject()
+    const tap = (el: Element): void => (el as HTMLElement).click()
+    tap(bar)
+    tap(bar.querySelector('.title')!)
+    tap(bar.querySelector('img')!)
+    expect(toggle).toHaveBeenCalledTimes(3)
+    bar.querySelectorAll('a, .ytmd-bar-btn span, #progress-bar, #volume-slider, .next-button').forEach(tap)
+    expect(toggle).toHaveBeenCalledTimes(3)
+    tap(bar.querySelector('.toggle-player-page-button button')!)
+    expect(toggle).toHaveBeenCalledTimes(4)
+  })
+
   it('survives serialization via toString() and exposes the API', () => {
     setupDom()
     const bridge = inject()

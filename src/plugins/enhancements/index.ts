@@ -1,3 +1,4 @@
+import { QUICK_ACTIONS } from '../../shared/player-bar'
 import { ipcMain } from 'electron'
 import type { WebContents } from 'electron'
 import { isYtmUrl } from '../../main/session/navigation-guard'
@@ -15,7 +16,7 @@ export const enhancementsPlugin: PluginDefinition = {
   description:
     'Quick buttons on the player bar (mini player, equalizer, sleep timer, devices), an audio quality badge (e.g. "Opus 251 • ~160kbps") and a compact live "Playing on this PC" status chip. The floating glass bar itself is configured under Theme.',
   defaultEnabled: true,
-  defaults: { quickButtons: true, qualityBadge: true, statusPill: true },
+  defaults: { miniPlayer: true, equalizer: true, sleepTimer: true, devices: true, quickButtons: true, qualityBadge: true, statusPill: true },
   fields: [
     { type: 'boolean', key: 'quickButtons', label: 'Quick buttons on the player bar' },
     { type: 'boolean', key: 'qualityBadge', label: 'Audio quality / codec badge' },
@@ -26,16 +27,26 @@ export const enhancementsPlugin: PluginDefinition = {
     const { windows } = ctx.services
     let cssKey: string | null = null
 
-    const config = (): string =>
-      JSON.stringify({
-        quickButtons: ctx.settings.get().quickButtons !== false,
-        qualityBadge: ctx.settings.get().qualityBadge !== false,
-        statusPill: ctx.settings.get().statusPill !== false
+    let stopped = false
+    const actions = (): string[] => {
+      const list = ctx.services.plugins.list()
+      const prefs = ctx.settings.get()
+      return QUICK_ACTIONS.filter(a => prefs[a.key] !== false && a.plugins.some(id => list.some(p => p.id === id && p.enabled))).map(a => a.action)
+    }
+    const config = (): string => {
+      const prefs = ctx.settings.get()
+      return JSON.stringify({
+        actions: actions(),
+        quickButtons: prefs.quickButtons !== false,
+        qualityBadge: prefs.qualityBadge !== false,
+        statusPill: prefs.statusPill !== false
       })
+    }
+    let previous = config()
 
     /** Installs the in-page bridge once (idempotent: a second call only re-applies the config). */
     const install = (wc: WebContents): void => {
-      if (wc.isDestroyed() || !isYtmUrl(wc.getURL())) return
+      if (stopped || wc.isDestroyed() || !isYtmUrl(wc.getURL())) return
       execInPage(wc, `window.__ytmdBar || (${playerBarBridge.toString()})(${describeAudioFormat.toString()}); window.__ytmdBar && window.__ytmdBar.setConfig(${config()});`)
     }
 
@@ -68,19 +79,28 @@ export const enhancementsPlugin: PluginDefinition = {
         .insertCSS(ENHANCEMENTS_CSS)
         .catch(() => null)
         .then((key) => {
+          if (stopped) {
+            if (key && !wc.isDestroyed()) void wc.removeInsertedCSS(key).catch(() => undefined)
+            return
+          }
           cssKey = key
           verify(wc)
         })
     })
-    ctx.settings.onChange(() => {
+    const unsubscribe = ctx.services.plugins.onChanged(() => {
+      const next = config()
+      if (next === previous) return
+      previous = next
       const wc = windows.ytmContents()
-      if (wc && !wc.isDestroyed()) execInPage(wc, `window.__ytmdBar && window.__ytmdBar.setConfig(${config()});`)
+      if (wc && !wc.isDestroyed() && isYtmUrl(wc.getURL())) execInPage(wc, `window.__ytmdBar && window.__ytmdBar.setConfig(${next});`)
     })
 
     const onAction = (event: Electron.IpcMainEvent, value: unknown): void => {
       const wc = windows.ytmContents()
       if (!wc || event.sender !== wc || event.senderFrame !== wc.mainFrame) return
-      switch (parsePageAction(value)) {
+      const action = parsePageAction(value)
+      if (QUICK_ACTIONS.some(a => a.action === action) && (ctx.settings.get().quickButtons === false || !actions().includes(String(action)))) return
+      switch (action) {
         case 'mini-player':
           windows.toggleMini()
           break
@@ -103,6 +123,8 @@ export const enhancementsPlugin: PluginDefinition = {
     ipcMain.on(IPC.ytmAction, onAction)
 
     return async () => {
+      stopped = true
+      unsubscribe()
       stopReady()
       verifyTimers.forEach(clearTimeout)
       if (wcNow && !wcNow.isDestroyed()) {

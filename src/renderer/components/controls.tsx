@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 
-export function Switch(props: { checked: boolean; onChange: (v: boolean) => void; label: string }): React.JSX.Element {
+export function Switch(props: { disabled?: boolean; checked: boolean; onChange: (v: boolean) => void; label: string }): React.JSX.Element {
   return (
     <button
       type="button"
       role="switch"
+      disabled={props.disabled}
       aria-checked={props.checked}
       aria-label={props.label}
       onClick={() => props.onChange(!props.checked)}
-      className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${props.checked ? 'bg-accent' : 'bg-fg/25'}`}
+      className={`relative h-5 w-9 shrink-0 rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${props.checked ? 'bg-accent' : 'bg-fg/25'}`}
     >
       <span
         className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all ${props.checked ? 'left-[18px]' : 'left-0.5'}`}

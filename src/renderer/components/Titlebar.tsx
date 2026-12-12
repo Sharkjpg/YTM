@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import type { NavState } from '../../shared/types'
 import { useTitlebarState, usePlugins, useUpdateStatus } from '../hooks/useYtmd'
 import { Ticker } from './Ticker'
-import { BackIcon, CloseIcon, CommandIcon, ForwardIcon, GearIcon, LyricsIcon, MaximizeIcon, MinimizeIcon, MiniIcon, RestoreIcon } from './icons'
+import { BackIcon, CloseIcon, ForwardIcon, GearIcon, LyricsIcon, MaximizeIcon, MinimizeIcon, MiniIcon, RestoreIcon } from './icons'
 
 /**
  * Every control in the bar shares one box (36px tall), one hover/active/focus treatment and `no-drag`, so a click can
@@ -92,21 +92,7 @@ export function Titlebar(): React.JSX.Element {
         )}
       </div>
 
-      {/* One search entry point: this compact trigger opens the palette (which also searches YouTube Music). */}
-      <button
-        type="button"
-        onClick={() => window.ytmd.palette.open()}
-        onDoubleClick={(e) => e.stopPropagation()}
-        title="Search, jump and run commands (Ctrl+K)"
-        aria-label="Open command palette"
-        className="no-drag mx-2 flex h-[26px] shrink-0 items-center gap-2 rounded-md border border-white/10 bg-white/5 px-2 text-[12px] text-muted transition-colors hover:border-white/20 hover:bg-white/10 hover:text-fg"
-      >
-        <CommandIcon className="shrink-0" />
-        <span className="max-[900px]:hidden">Search</span>
-        <kbd className="rounded border border-white/15 px-1 text-[10px] leading-4 max-[700px]:hidden">Ctrl K</kbd>
-      </button>
-
-      <div className="flex min-w-0 flex-1 basis-0 items-center justify-end">
+      <div className="flex shrink-0 items-center justify-end">
         {lyricsEnabled && (
           <IconButton title="Lyrics side panel (L)" onClick={() => window.ytmd.lyrics.toggle()}>
             <LyricsIcon />

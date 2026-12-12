@@ -40,7 +40,7 @@ export function installTauriBridge(): void {
   const api: ShellApi = {
     platform: 'win32',
     versions: { electron: '', chrome: 'WebView2', node: 'Rust' },
-    version: '1.0.6',
+    version: '1.0.7',
     window: {
       minimize: () => void invoke('win_minimize'),
       toggleMaximize: () => void invoke('win_toggle_maximize'),

@@ -1,0 +1,42 @@
+/* Let transport and tools take their natural width, leaving the rest for metadata. */
+ytmusic-player-bar { cursor: pointer; }
+ytmusic-player-bar .left-controls, ytmusic-player-bar .right-controls { width: auto !important; flex: 0 0 auto !important; }
+ytmusic-player-bar .middle-controls { flex: 1 1 0 !important; min-width: 0; padding-inline: clamp(4px, 1vw, 16px); }
+ytmusic-player-bar .content-info-wrapper { min-width: 0; }
+ytmusic-player-bar .time-info { font-variant-numeric: tabular-nums; letter-spacing: .02em; }
+ytmusic-player-bar .thumbnail-image-wrapper { flex: none; border-radius: 8px !important; overflow: hidden !important; }
+ytmusic-player-bar .thumbnail-image-wrapper:hover { transform: none !important; }
+ytmusic-player-bar .thumbnail-image-wrapper img { object-fit: cover; border-radius: inherit; transition: filter .15s ease; }
+ytmusic-player-bar .thumbnail-image-wrapper:hover img { filter: brightness(1.08); }
+:is(ytmusic-player-bar, ytmusic-miniplayer) .ytmd-bar-actions { gap: 0 !important; margin-right: 6px !important; padding: 2px !important; height: 36px !important; box-sizing: border-box !important; border-radius: 12px !important; background: rgba(255,255,255,.055) !important; }
+:is(ytmusic-player-bar, ytmusic-miniplayer) .ytmd-bar-btn { width: 32px !important; height: 32px !important; border-radius: 10px !important; }
+:is(ytmusic-player-bar, ytmusic-miniplayer) .ytmd-bar-btn svg { width: 18px !important; height: 18px !important; }
+@media (max-width: 1120px) {
+  :is(ytmusic-player-bar, ytmusic-miniplayer) .ytmd-bar-btn { width: 30px !important; }
+  ytmusic-player-bar .left-controls .time-info { margin-inline: 4px !important; }
+}
+@media (max-width: 920px) {
+  ytmusic-player-bar .left-controls .time-info { display: none !important; }
+  ytmusic-player-bar .middle-controls { padding-inline: 2px; }
+}
+/* YouTube also serves a grid-based player with transport controls in the middle. */
+ytmusic-miniplayer[slot="player-bar"] {
+  cursor: pointer; column-gap: 12px !important;
+  grid-template-columns: minmax(0, 1fr) auto minmax(max-content, 1fr) !important;
+}
+ytmusic-miniplayer .ytMusicMiniPlayerRightSection { gap: 4px !important; }
+ytmusic-miniplayer .ytmusicTrackInfoThumbnailWrapper { border-radius: 8px; overflow: hidden; transform: none !important; }
+ytmusic-miniplayer .ytMusicMiniPlayerTimeInfo { font-variant-numeric: tabular-nums; }
+@media (max-width: 1450px) {
+  ytmusic-miniplayer #ytmd-status:not(.elsewhere), ytmusic-miniplayer .ytmd-quality { display: none !important; }
+}
+@media (max-width: 1180px) {
+  ytmusic-miniplayer .ytMusicMiniPlayerTimeInfo { display: none !important; }
+  ytmusic-miniplayer .ytmusicPlayerControlsMainControls { gap: 8px !important; }
+}
+@media (max-width: 970px) {
+  ytmusic-miniplayer .ytmusicPlayerControlsMainControls { gap: 2px !important; }
+  ytmusic-miniplayer[slot="player-bar"] { column-gap: 2px !important; }
+  ytmusic-miniplayer .ytMusicMiniPlayerRightSection { gap: 0 !important; padding-right: 4px !important; }
+}
+

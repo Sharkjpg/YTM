@@ -1,7 +1,7 @@
 /** Styles for the player-bar enhancements; scoped to the elements the bridge creates. */
 export const ENHANCEMENTS_CSS = /* css */ `
 /* ---- the whole bar is one solid surface: it takes every pointer event itself (nothing falls through to the page behind
-   it) and never chains scrolling to it. The page script (enhancements/inject.ts) additionally swallows clicks, wheel
+   it) and never chains scrolling to it. The page script (enhancements/inject.ts) additionally blocks wheel
    turns and drags that land on blank space. This is the one rule here that targets YouTube's own element. */
 ytmusic-player-bar { pointer-events: auto !important; overscroll-behavior: contain; }
 
@@ -72,6 +72,6 @@ ytmusic-player-bar { pointer-events: auto !important; overscroll-behavior: conta
 
 /* ---- narrow windows: shed the least important pieces first */
 @media (max-width: 1240px) { .ytmd-bar-btn[data-ytmd-low] { display: none !important; } }
-@media (max-width: 1100px) { .ytmd-quality { display: none !important; } #ytmd-status .ytmd-status-text { display: none; } #ytmd-status { padding: 0 8px; } }
-@media (max-width: 900px) { #ytmd-status { display: none !important; } }
+@media (max-width: 1400px) { .ytmd-quality { display: none !important; } #ytmd-status .ytmd-status-text { display: none; } #ytmd-status { padding: 0 7px; margin-right: 0; background: transparent; border: 0; } }
+@media (max-width: 1120px) { #ytmd-status:not(.elsewhere) { display: none !important; } }
 `

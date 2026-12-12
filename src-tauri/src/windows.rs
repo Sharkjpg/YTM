@@ -364,9 +364,11 @@ pub fn create_main_window(
                                             }
                                         }
                                         BridgeMsg::Action(action) => {
-                                            // Run off the WebView2 message callback: these create/resize webviews.
+                                            // These create/resize webviews. Creating a WebView2 child from the main thread
+                                            // deadlocks it (the popover stays about:blank and every IPC call hangs), so run
+                                            // them on the worker pool exactly like the `#[tauri::command(async)]` versions.
                                             let app = ytm_app_msg.clone();
-                                            let _ = ytm_app_msg.clone().run_on_main_thread(move || run_bar_action(&app, &action));
+                                            tauri::async_runtime::spawn_blocking(move || run_bar_action(&app, &action));
                                         }
                                     }
                                 }

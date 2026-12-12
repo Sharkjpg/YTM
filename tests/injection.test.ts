@@ -29,6 +29,48 @@ describe('player-bar cluster mounts however slowly the page arrives', () => {
 
   const cluster = (): Element | null => document.querySelector('.ytmd-bar-actions')
 
+  it('mounts quick actions in the newer miniplayer without toggling the page on button clicks', () => {
+    document.body.innerHTML = `<ytmusic-miniplayer><div class="ytMusicMiniPlayerLeftSection"></div><div class="ytMusicMiniPlayerRightSection"></div></ytmusic-miniplayer>`
+    const toggle = vi.fn()
+    document.querySelector('ytmusic-miniplayer')!.addEventListener('click', toggle)
+    inject()
+    expect(cluster()?.parentElement?.className).toBe('ytMusicMiniPlayerRightSection')
+    cluster()!.querySelector('button')!.click()
+    expect(toggle).not.toHaveBeenCalled()
+    ;(cluster() as HTMLElement).click()
+    expect(toggle).toHaveBeenCalledOnce()
+  })
+
+  it('stays removed after destroy even when a focus/navigation refresh was still pending', () => {
+    document.body.innerHTML = PLAYER_BAR
+    inject()
+    vi.advanceTimersByTime(10)
+    expect(document.querySelectorAll('.ytmd-bar-actions')).toHaveLength(1)
+    window.dispatchEvent(new Event('focus')) // queues the delayed refreshes (50 ms / 600 ms)
+    ;(window as unknown as { __ytmdBar: { destroy(): void } }).__ytmdBar.destroy()
+    vi.advanceTimersByTime(5_000)
+    expect(document.querySelector('.ytmd-bar-actions')).toBeNull()
+    expect(document.querySelector('.ytmd-quality')).toBeNull()
+  })
+
+  it('re-enabling never leaves two clusters, even next to stale nodes an older instance left behind', () => {
+    document.body.innerHTML = PLAYER_BAR
+    // what an older build could leave in the bar: nodes whose bridge is gone
+    document.querySelector('.right-controls-buttons')!.insertAdjacentHTML('afterbegin', '<div class="ytmd-bar-actions"><button class="ytmd-bar-btn"></button></div>')
+    document.querySelector('.left-controls')!.insertAdjacentHTML('beforeend', '<span class="ytmd-quality"></span>')
+    inject()
+    vi.advanceTimersByTime(5_000)
+    expect(document.querySelectorAll('.ytmd-bar-actions')).toHaveLength(1)
+    expect(document.querySelectorAll('.ytmd-quality')).toHaveLength(1)
+    // disable + enable cycle, with a focus refresh pending at the moment of disabling
+    window.dispatchEvent(new Event('focus'))
+    ;(window as unknown as { __ytmdBar: { destroy(): void } }).__ytmdBar.destroy()
+    inject()
+    vi.advanceTimersByTime(5_000)
+    expect(document.querySelectorAll('.ytmd-bar-actions')).toHaveLength(1)
+    expect(document.querySelectorAll('.ytmd-bar-btn')).toHaveLength(4)
+  })
+
   it('mounts the moment the player bar appears (MutationObserver), not on the next timer tick', async () => {
     inject()
     expect(cluster()).toBeNull() // the page has not built its player bar yet
@@ -84,7 +126,7 @@ describe('player-bar cluster mounts however slowly the page arrives', () => {
   })
 })
 
-describe('player-bar dead space is inert', () => {
+describe('player-bar surface gestures', () => {
   const BAR = `
     <div id="page"></div>
     <ytmusic-player-bar>
@@ -113,12 +155,23 @@ describe('player-bar dead space is inert', () => {
   const click = (selector: string): boolean => document.querySelector(selector)!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, composed: true }))
   const wheel = (selector: string): boolean => document.querySelector(selector)!.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, composed: true, deltaY: 120 }))
 
-  it('swallows clicks on blank space before the page can open or toggle anything', () => {
+  it('leaves blank clicks for the player bridge or native fallback', () => {
     click('.left-controls')
     click('.time-info')
     click('.middle-controls')
     click('ytmusic-player-bar')
-    expect(reached).toEqual([])
+    expect(reached).toEqual(['click', 'click', 'click', 'click'])
+  })
+
+  it('removes disabled add-on buttons and restores them without duplication', () => {
+    const bridge = (window as any).__ytmdBar
+    const buttons = () => Array.from(document.querySelectorAll('.ytmd-bar-btn'), b => b.getAttribute('title'))
+    bridge.setConfig({ actions: ['sleep'] })
+    expect(buttons()).toEqual(['Sleep timer'])
+    bridge.setConfig({ actions: [] })
+    expect(buttons()).toEqual([])
+    bridge.setConfig({ actions: ['mini-player', 'sleep'] })
+    expect(buttons()).toEqual(['Mini player', 'Sleep timer'])
   })
 
   it('leaves buttons, the title, artwork, the scrubber and volume working', () => {
