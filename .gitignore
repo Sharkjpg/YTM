@@ -47,3 +47,7 @@ Thumbs.db
 coverage/
 .vscode/*
 !.vscode/extensions.json
+
+# Rust/Tauri build output
+src-tauri/target/
+target-release/
