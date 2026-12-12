@@ -1,6 +1,6 @@
 [package]
 name = "ytm-desktop"
-version = "1.0.5"
+version = "1.0.6"
 description = "YouTube Music desktop app for Windows with built-in Elgato Stream Deck control"
 authors = ["Kyszi"]
 edition = "2021"
@@ -8,6 +8,9 @@ edition = "2021"
 [lib]
 name = "ytm_desktop_lib"
 crate-type = ["rlib"]
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -30,7 +33,7 @@ base64 = "0.22"
 md-5 = "0.10"
 urlencoding = "2"
 dirs = "5"
-chrono = { version = "0.4", features = ["serde"] }
+open = "5"
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(windows)'.dependencies]

@@ -14,7 +14,7 @@ pub fn spawn_scrobbler_worker(shared: Arc<AppSharedState>, settings: Arc<Setting
             if rec.enabled != Some(true) || !state.has_track || state.is_ad || !state.is_playing {
                 continue;
             }
-            let threshold = (state.duration * 0.5).min(240.0).max(15.0);
+            let threshold = (state.duration * 0.5).clamp(15.0, 240.0);
             if state.current_time < threshold {
                 continue;
             }

@@ -74,8 +74,10 @@ pub fn spawn_lyrics_worker(
         let mut rx = shared.player_tx.subscribe();
         let enabled = || settings.get_plugin("lyrics").enabled.unwrap_or(true);
         loop {
+            rx = rx.resubscribe();
             let state = shared.player.read().clone();
-            if wanted(&shared, &state, enabled()) {
+            let active = wanted(&shared, &state, enabled());
+            if active {
                 let key = format!("{}::{}", state.artist, state.title);
                 let loading = LyricsPayload {
                     status: "loading".to_string(),
@@ -93,10 +95,16 @@ pub fn spawn_lyrics_worker(
                     publish(&app, &shared, loading);
                 }
                 let fetch = load_lyrics(&client, &cache_dir, &state, key);
-                let payload = tokio::select! {
-                    biased;
-                    _ = shared.lyrics_changed.notified() => continue,
-                    result = shared.while_current(&mut rx, &state, fetch) => result,
+                let request = shared.while_current(&mut rx, &state, fetch);
+                tokio::pin!(request);
+                let payload = loop {
+                    tokio::select! {
+                        biased;
+                        _ = shared.lyrics_changed.notified() => {
+                            if !wanted(&shared, &state, enabled()) { break None; }
+                        }
+                        result = &mut request => break result,
+                    }
                 };
                 let Some(payload) = payload else { continue };
                 let current = shared.player.read();
@@ -109,7 +117,9 @@ pub fn spawn_lyrics_worker(
             }
             loop {
                 tokio::select! {
-                    _ = shared.lyrics_changed.notified() => break,
+                    _ = shared.lyrics_changed.notified() => {
+                        if active != wanted(&shared, &state, enabled()) { break; }
+                    }
                     next = shared.recv_player(&mut rx) => {
                         let Some(next) = next else { return };
                         if !state.same_track(&next) { break; }

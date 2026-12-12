@@ -58,7 +58,7 @@ pub fn win_is_maximized(app: AppHandle) -> bool {
         .unwrap_or(false)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn win_open_settings(app: AppHandle, ctx: State<BackendCtx>, tab: Option<String>) {
     *ctx.shared.settings_visible.write() = true;
     if let Some(ref t) = tab {
@@ -83,7 +83,7 @@ pub fn settings_take_tab(ctx: State<BackendCtx>) -> Option<String> {
     ctx.shared.pending_settings_tab.write().take()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn win_toggle_mini(app: AppHandle, ctx: State<BackendCtx>) {
     if app.get_webview_window("mini").is_some() {
         win_hide_mini(app);
@@ -103,11 +103,10 @@ pub fn win_toggle_mini(app: AppHandle, ctx: State<BackendCtx>) {
             }
             let shared = ctx.shared.clone();
             let handle = app.clone();
-            let mini_window = mini.clone();
             mini.on_window_event(move |event| {
                 if matches!(event, tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Destroyed) {
                     let visible = !matches!(event, tauri::WindowEvent::Destroyed)
-                        && !mini_window.is_minimized().unwrap_or(false);
+                        && handle.get_webview_window("mini").is_some_and(|w| !w.is_minimized().unwrap_or(false));
                     if std::mem::replace(&mut *shared.mini_visible.write(), visible) != visible {
                         shared.lyrics_changed.notify_one();
                     }
@@ -121,8 +120,11 @@ pub fn win_toggle_mini(app: AppHandle, ctx: State<BackendCtx>) {
                     }
                 }
             });
-            if mini.show().is_ok() {
-                *ctx.shared.mini_visible.write() = true;
+            if mini.show().is_err() {
+                let _ = mini.destroy();
+                return;
+            }
+            if !std::mem::replace(&mut *ctx.shared.mini_visible.write(), true) {
                 ctx.shared.lyrics_changed.notify_one();
             }
             let _ = mini.set_focus();
@@ -354,9 +356,8 @@ pub fn account_clear_cache(app: AppHandle) {
 }
 
 #[tauri::command]
-pub fn account_open_browser(app: AppHandle) {
-    use tauri_plugin_shell::ShellExt;
-    let _ = app.shell().open("https://music.youtube.com", None);
+pub fn account_open_browser() {
+    let _ = open::that("https://music.youtube.com");
 }
 
 #[tauri::command]
@@ -436,7 +437,7 @@ pub fn nav_get(ctx: State<BackendCtx>) -> NavState {
     ctx.shared.nav.read().clone()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn popover_show(app: AppHandle, ctx: State<BackendCtx>, kind: String) {
     *ctx.shared.current_popover.write() = Some(kind.clone());
     let _ = app.emit("popover:show", &kind);
@@ -473,7 +474,7 @@ pub fn pair_answer(app: AppHandle, ctx: State<BackendCtx>, id: String, allow: bo
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn palette_open(app: AppHandle, ctx: State<BackendCtx>) {
     *ctx.shared.palette_visible.write() = true;
     let _ = app.emit("palette:show", ());
@@ -504,7 +505,7 @@ pub fn palette_list() -> Vec<CommandInfo> {
     ]
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn palette_run(app: AppHandle, ctx: State<BackendCtx>, id: String, _arg: Option<String>) {
     match id.as_str() {
         "playback:toggle" => exec_ytm_command(&app, json!({ "type": "toggle" })),
@@ -528,7 +529,7 @@ pub fn lyrics_get(ctx: State<BackendCtx>) -> LyricsPayload {
     ctx.shared.lyrics.read().clone()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn lyrics_toggle(app: AppHandle, ctx: State<BackendCtx>) {
     {
         let mut visible = ctx.shared.lyrics_visible.write();
@@ -565,9 +566,8 @@ pub async fn updates_check(app: AppHandle, ctx: State<'_, BackendCtx>) -> Result
 }
 
 #[tauri::command]
-pub fn updates_download(app: AppHandle, ctx: State<BackendCtx>) -> UpdateStatus {
-    use tauri_plugin_shell::ShellExt;
-    let _ = app.shell().open("https://github.com/Kyszi/YTM/releases/latest", None);
+pub fn updates_download(ctx: State<BackendCtx>) -> UpdateStatus {
+    let _ = open::that("https://github.com/Sharkjpg/YTM/releases/latest");
     ctx.shared.updates.read().clone()
 }
 
@@ -577,7 +577,6 @@ pub fn updates_install(ctx: State<BackendCtx>) -> UpdateStatus {
 }
 
 #[tauri::command]
-pub fn updates_open_installer(app: AppHandle) -> bool {
-    use tauri_plugin_shell::ShellExt;
-    app.shell().open("https://github.com/Kyszi/YTM/releases/latest", None).is_ok()
+pub fn updates_open_installer() -> bool {
+    open::that("https://github.com/Sharkjpg/YTM/releases/latest").is_ok()
 }

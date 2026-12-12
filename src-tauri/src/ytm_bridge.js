@@ -182,7 +182,7 @@
 
     let artworkUrl = '';
     const artEl = q(SEL.art);
-    if (artEl && artEl.src && !artEl.src.startsWith('data:')) {
+    if ((videoId || title) && artEl?.getAttribute('src')?.trim() && !artEl.src.startsWith('data:')) {
       artworkUrl = artEl.src;
     }
 
@@ -270,7 +270,7 @@
   let lastCanBack = false;
   setInterval(() => {
     hookVideo();
-    if (policy !== 'tray-paused') pushState(false);
+    if (policy !== 'tray-paused' || getVideo()?.paused === false) pushState(false);
     const canBack = window.history.length > 1;
     if (canBack !== lastCanBack) {
       lastCanBack = canBack;
@@ -387,7 +387,8 @@
     }
     const useTiny = lowPower || videoMode.lowVideoRam;
     const id = lastSnapshot?.videoId;
-    if (p && (appliedQuality?.player !== p || appliedQuality.tiny !== useTiny || appliedQuality.id !== id)) {
+    const changed = !appliedQuality || appliedQuality.player !== p || appliedQuality.tiny !== useTiny || appliedQuality.id !== id;
+    if (p && changed) {
       try {
         if (useTiny) {
           if (typeof p.setPlaybackQualityRange === 'function') p.setPlaybackQualityRange('tiny', 'tiny');

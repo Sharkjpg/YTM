@@ -137,7 +137,8 @@ function buildPage(path: string, playlists = 3): Fake {
       if (selected) chip.setAttribute('is-selected', '')
       chip.innerHTML = `<div><a aria-selected="${selected}" role="tab"><yt-formatted-string class="text">${label}</yt-formatted-string></a></div>`
       // what YouTube Music's own chip does: clicking an unselected one navigates; clicking the selected one clears it
-      chip.querySelector('a').addEventListener('click', () => {
+      chip.querySelector('a').addEventListener('click', (event: MouseEvent) => {
+        event.preventDefault()
         fake.clicks.push(label)
         fake.go(selected ? '/library' : `/library/${SLUG[label]}`)
       })
@@ -258,7 +259,7 @@ describe('Library bridge: default filter', () => {
 
   it('falls back to navigating itself when the chip click did not switch the page', async () => {
     const page = buildPage('/library')
-    page.chip('Playlists').querySelector('a')!.addEventListener('click', (e) => e.stopImmediatePropagation(), true)
+    page.chip('Playlists').querySelector('a')!.addEventListener('click', (e) => { e.preventDefault(); e.stopImmediatePropagation() }, true)
     inject()
     await settle(2500)
     expect(page.clicks).toContain('navigate:FEmusic_liked_playlists')

@@ -40,7 +40,7 @@ forceCodeSigning: false
 # local builds use the owner/repo below.
 publish:
   provider: github
-  owner: Kyszi
+  owner: Sharkjpg
   repo: YTM
   releaseType: release
 

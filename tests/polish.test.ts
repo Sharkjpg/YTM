@@ -33,6 +33,7 @@ describe('the in-page dismisser', () => {
     vi.useFakeTimers()
     clicks = []
     document.body.innerHTML = '<video></video>'
+    vi.spyOn(video(), 'play').mockResolvedValue(undefined)
     delete (window as unknown as Record<string, unknown>)['__ytmdPolish']
     document.addEventListener = ((t: string, l: EventListenerOrEventListenerObject, o?: boolean | AddEventListenerOptions) => {
       docListeners.push([t, l, o])

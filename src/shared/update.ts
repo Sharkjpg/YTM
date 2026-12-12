@@ -6,7 +6,7 @@
  * (the IPC channels carry no arguments), so a compromised page cannot turn the updater into an "open this link" gadget.
  */
 
-export const RELEASE_OWNER = 'Kyszi'
+export const RELEASE_OWNER = 'Sharkjpg'
 export const RELEASE_REPO = 'YTM'
 export const RELEASES_PAGE = `https://github.com/${RELEASE_OWNER}/${RELEASE_REPO}/releases/latest`
 export const LATEST_RELEASE_API = `https://api.github.com/repos/${RELEASE_OWNER}/${RELEASE_REPO}/releases/latest`

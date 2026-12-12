@@ -22,7 +22,7 @@ pub async fn check_for_updates(app: &AppHandle, shared: &Arc<AppSharedState>) ->
         .unwrap_or_default();
 
     let status = match client
-        .get("https://api.github.com/repos/Kyszi/YTM/releases/latest")
+        .get("https://api.github.com/repos/Sharkjpg/YTM/releases/latest")
         .send()
         .await
     {

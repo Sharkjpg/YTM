@@ -51,5 +51,5 @@ pub fn visible_buttons(settings: &SettingsStore) -> Vec<&'static str> {
 pub fn apply(app: &AppHandle, settings: &SettingsStore) {
     let Some(ytm) = app.get_webview("ytm") else { return };
     let cfg = json!({ "buttons": visible_buttons(settings) });
-    let _ = ytm.eval(&format!("window.__ytmdSetBar && window.__ytmdSetBar({cfg});"));
+    let _ = ytm.eval(format!("window.__ytmdSetBar && window.__ytmdSetBar({cfg});"));
 }

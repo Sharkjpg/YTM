@@ -32,11 +32,6 @@ struct PairRequestBody {
     client: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct PairStatusQuery {
-    id: Option<String>,
-}
-
 fn check_access(headers: &HeaderMap, query_token: Option<&str>, configured_token: Option<&str>, needs_token: bool) -> Result<(), (StatusCode, Json<Value>)> {
     if let Some(host) = headers.get("host").and_then(|v| v.to_str().ok()) {
         let h = host.split(':').next().unwrap_or("").to_lowercase();
@@ -224,7 +219,6 @@ async fn handle_pair_request(
 async fn handle_pair_status(
     State(st): State<Arc<StreamDeckServerState>>,
     headers: HeaderMap,
-    Query(_q): Query<PairStatusQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     check_access(&headers, None, None, false)?;
     let paired = get_configured_token(&st.settings).is_some();
@@ -255,7 +249,7 @@ async fn ws_loop(mut socket: WebSocket, st: Arc<StreamDeckServerState>) {
     loop {
         tokio::select! {
             next = st.shared.recv_player(&mut rx) => {
-                    let Some(state) = next else { break };
+                let Some(state) = next else { break };
                 if let Ok(txt) = serde_json::to_string(&json!({ "type": "state", "data": state })) {
                     if socket.send(Message::Text(txt.into())).await.is_err() {
                         break;

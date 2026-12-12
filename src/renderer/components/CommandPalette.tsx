@@ -73,7 +73,7 @@ export function CommandPalette(): React.JSX.Element {
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={onKeyDown}
           spellCheck={false}
-          placeholder="Type a command, “go to…”, or text to search YouTube Music  (? forces search)"
+          placeholder="Type a command or search YouTube Music (? for search)"
           aria-label="Command palette"
           className="w-full border-b border-line bg-transparent px-4 py-3.5 text-[15px] outline-none placeholder:text-muted"
         />

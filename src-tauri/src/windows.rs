@@ -16,7 +16,7 @@ const YTM_URL: &str = "https://music.youtube.com";
 #[serde(tag = "kind", content = "payload", rename_all = "camelCase")]
 enum BridgeMsg {
     State(PageSnapshot),
-    Editing(bool),
+    Editing(serde::de::IgnoredAny),
     Nav(NavState),
     Viz(Vec<u8>),
     /// A player-bar add-on button was clicked.
@@ -72,12 +72,12 @@ pub fn ensure_overlay_webview(window: &Window, name: &str, route: &str) {
         _ => (LogicalPosition::new(0.0, TITLEBAR_HEIGHT), LogicalSize::new(w, body_h)),
     };
 
-    let _ = window.add_child(WebviewBuilder::new(name, app_url(route)), pos, sz);
+    let _ = window.add_child(WebviewBuilder::new(name, app_url(route)).transparent(true), pos, sz);
 }
 
 pub fn set_viz_demand(app: &AppHandle, shared: &AppSharedState, label: &str, active: bool) {
     let mut views = shared.viz_views.lock();
-    let was_empty = views.is_empty();
+    let was_needed = !views.is_empty();
     if active {
         views.insert(label.to_owned());
     } else {
@@ -85,7 +85,7 @@ pub fn set_viz_demand(app: &AppHandle, shared: &AppSharedState, label: &str, act
     }
     let needed = !views.is_empty();
     drop(views);
-    if was_empty == needed {
+    if was_needed != needed {
         if let Some(ytm) = app.get_webview("ytm") {
             let _ = ytm.eval(format!("window.__ytmdSetVizDemand?.({needed})"));
         }
@@ -353,7 +353,7 @@ pub fn create_main_window(
                                             let _ = ytm_shared_msg.player_tx.send(next.clone());
                                             let _ = ytm_app_msg.emit("player:state", &next);
                                         }
-                                        BridgeMsg::Editing(editing) => { let _ = editing; }
+                                        BridgeMsg::Editing(_) => {}
                                         BridgeMsg::Nav(nav) => {
                                             *ytm_shared_msg.nav.write() = nav.clone();
                                             let _ = ytm_app_msg.emit("nav:state", &nav);

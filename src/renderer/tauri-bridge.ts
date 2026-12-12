@@ -40,7 +40,7 @@ export function installTauriBridge(): void {
   const api: ShellApi = {
     platform: 'win32',
     versions: { electron: '', chrome: 'WebView2', node: 'Rust' },
-    version: '1.0.5',
+    version: '1.0.6',
     window: {
       minimize: () => void invoke('win_minimize'),
       toggleMaximize: () => void invoke('win_toggle_maximize'),
@@ -106,12 +106,15 @@ export function installTauriBridge(): void {
     },
     viz: {
       onFrame: (cb) => {
+        let active = true
         const off = subscribe<number[]>('viz:frame', cb)
         if (++vizListeners === 1) {
           document.addEventListener('visibilitychange', syncViz)
           syncViz()
         }
         return () => {
+          if (!active) return
+          active = false
           off()
           if (--vizListeners === 0) {
             document.removeEventListener('visibilitychange', syncViz)
@@ -129,6 +132,11 @@ export function installTauriBridge(): void {
     appearance: {
       getVars: () => invoke<Record<string, string>>('appearance_get'),
       onVars: (cb) => subscribe<Record<string, string>>('appearance:vars', cb)
+    },
+    recap: {
+      query: async () => null,
+      importTakeout: async () => ({ ok: false, message: 'Takeout import is unavailable in the Tauri build.' }),
+      close: () => window.close()
     },
     updates: {
       getStatus: () => invoke<UpdateStatus>('updates_get'),

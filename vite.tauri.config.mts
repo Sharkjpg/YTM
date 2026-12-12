@@ -4,14 +4,14 @@ import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 
 export default defineConfig({
-  root: resolve(__dirname, 'src/renderer'),
+  root: resolve(import.meta.dirname, 'src/renderer'),
   base: './',
   build: {
-    outDir: resolve(__dirname, 'dist-renderer'),
+    outDir: resolve(import.meta.dirname, 'dist-renderer'),
     emptyOutDir: true,
     rollupOptions: {
       input: {
-        index: resolve(__dirname, 'src/renderer/index.html')
+        index: resolve(import.meta.dirname, 'src/renderer/index.html')
       }
     }
   },

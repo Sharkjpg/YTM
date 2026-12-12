@@ -1,6 +1,6 @@
 {
   "name": "ytm-desktop",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "description": "YouTube Music desktop app for Windows with built-in Elgato Stream Deck control",
   "private": true,
   "main": "./out/main/index.js",
@@ -17,7 +17,7 @@
     "ensure": "node scripts/ensure-electron.mjs",
     "dev": "node scripts/ensure-electron.mjs && electron-vite dev",
     "build": "electron-vite build",
-    "build:tauri": "npx vite build --config vite.tauri.config.ts && cd src-tauri && cargo +stable-x86_64-pc-windows-gnu build --release",
+    "build:tauri": "npx vite build --config vite.tauri.config.mts && cd src-tauri && cargo +stable-x86_64-pc-windows-gnu build --release --features custom-protocol",
     "preview": "node scripts/ensure-electron.mjs && electron-vite preview",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.web.json --noEmit && npm run typecheck -w stream-deck-plugin",
     "test": "vitest run",
@@ -55,7 +55,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/Kyszi/YTM.git"
+    "url": "https://github.com/Sharkjpg/YTM.git"
   },
   "overrides": {
     "zod": "$zod"

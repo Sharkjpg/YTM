@@ -167,7 +167,7 @@ describe('packaging and update configuration', () => {
   })
 
   it('updates come from the project\'s GitHub releases, and the installers have the names the fallback URLs use', () => {
-    expect(yml).toMatch(/provider: github\s+owner: Kyszi\s+repo: YTM/)
+    expect(yml).toMatch(/provider: github\s+owner: Sharkjpg\s+repo: YTM/)
     expect(yml).toMatch(/artifactName: YTM-Desktop-Setup-\$\{version\}\.\$\{ext\}/)
     expect(yml).toMatch(/artifactName: YTM-Desktop-Portable-\$\{version\}\.\$\{ext\}/)
   })

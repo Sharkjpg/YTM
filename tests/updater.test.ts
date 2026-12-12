@@ -41,9 +41,9 @@ describe('update helpers (pure)', () => {
   })
 
   it('builds the exact release asset URLs electron-builder names', () => {
-    expect(installerUrl('1.0.5', 'setup')).toBe('https://github.com/Kyszi/YTM/releases/download/v1.0.5/YTM-Desktop-Setup-1.0.5.exe')
-    expect(installerUrl('v1.0.5', 'portable')).toBe('https://github.com/Kyszi/YTM/releases/download/v1.0.5/YTM-Desktop-Portable-1.0.5.exe')
-    expect(releasePageUrl('1.0.5')).toBe('https://github.com/Kyszi/YTM/releases/tag/v1.0.5')
+    expect(installerUrl('1.0.5', 'setup')).toBe('https://github.com/Sharkjpg/YTM/releases/download/v1.0.5/YTM-Desktop-Setup-1.0.5.exe')
+    expect(installerUrl('v1.0.5', 'portable')).toBe('https://github.com/Sharkjpg/YTM/releases/download/v1.0.5/YTM-Desktop-Portable-1.0.5.exe')
+    expect(releasePageUrl('1.0.5')).toBe('https://github.com/Sharkjpg/YTM/releases/tag/v1.0.5')
   })
 
   it('turns release notes into bounded plain text', () => {
@@ -178,7 +178,7 @@ describe('UpdateManager: installed build', () => {
     expect(status).toMatchObject({ state: 'error', fallback: true, version: '1.0.5' })
     expect(status.message).toMatch(/checksum mismatch/)
     expect(t.mgr.openInstaller()).toBe(true)
-    expect(t.opened).toEqual(['https://github.com/Kyszi/YTM/releases/download/v1.0.5/YTM-Desktop-Setup-1.0.5.exe'])
+    expect(t.opened).toEqual(['https://github.com/Sharkjpg/YTM/releases/download/v1.0.5/YTM-Desktop-Setup-1.0.5.exe'])
   })
 
   it('an installer that cannot start shows the fallback instead of silently quitting', async () => {
@@ -242,7 +242,7 @@ describe('UpdateManager: portable build and dev runs', () => {
 
     await t.mgr.check()
     await t.mgr.download()
-    expect(t.opened).toEqual(['https://github.com/Kyszi/YTM/releases/download/v1.0.5/YTM-Desktop-Portable-1.0.5.exe'])
+    expect(t.opened).toEqual(['https://github.com/Sharkjpg/YTM/releases/download/v1.0.5/YTM-Desktop-Portable-1.0.5.exe'])
     t.mgr.openInstaller()
     expect(t.opened[1]).toBe(t.opened[0])
   })

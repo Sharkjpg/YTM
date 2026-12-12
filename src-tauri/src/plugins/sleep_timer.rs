@@ -4,6 +4,7 @@ use serde_json::json;
 use tauri::async_runtime::JoinHandle;
 use tauri::AppHandle;
 
+#[derive(Default)]
 pub struct SleepTimerManager {
     handle: Mutex<Option<JoinHandle<()>>>,
 }
