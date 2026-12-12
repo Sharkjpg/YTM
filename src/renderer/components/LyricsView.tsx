@@ -14,7 +14,7 @@ function useSmoothTime(currentTime: number, isPlaying: boolean, updatedAt: numbe
   useEffect(() => {
     ref.current = { currentTime, isPlaying, at: performance.now() }
   }, [currentTime, isPlaying, updatedAt])
-  return () => ref.current.currentTime + (ref.current.isPlaying ? (performance.now() - ref.current.at) / 1000 : 0)
+  return useCallback(() => ref.current.currentTime + (ref.current.isPlaying ? (performance.now() - ref.current.at) / 1000 : 0), [])
 }
 
 const setSetting = (patch: Record<string, string | boolean>): void => void window.ytmd.plugins.setSettings('lyrics', patch)
@@ -60,16 +60,22 @@ export function LyricsView(): React.JSX.Element {
     }
     let raf = 0
     const tick = (): void => {
-      // A small look-ahead so the highlight lands as the singer starts the line.
       const idx = findActiveIndex(lyrics.lines, getTime() + 0.2)
-      setActiveIdx((prev) => (prev === idx ? prev : idx))
-      raf = requestAnimationFrame(tick)
+      setActiveIdx(idx)
+      if (playingNow && !document.hidden) raf = requestAnimationFrame(tick)
     }
-    raf = requestAnimationFrame(tick)
-    return () => cancelAnimationFrame(raf)
-  }, [synced, lyrics.lines, getTime])
+    const sync = (): void => {
+      cancelAnimationFrame(raf)
+      tick()
+    }
+    sync()
+    document.addEventListener('visibilitychange', sync)
+    return () => {
+      cancelAnimationFrame(raf)
+      document.removeEventListener('visibilitychange', sync)
+    }
+  }, [synced, lyrics.lines, getTime, playingNow, state?.currentTime])
 
-  // auto-scroll, unless the user is browsing the lyrics themselves
   const scroller = useRef<HTMLDivElement>(null)
   const lineRefs = useRef<(HTMLButtonElement | null)[]>([])
   const lastManual = useRef(0)

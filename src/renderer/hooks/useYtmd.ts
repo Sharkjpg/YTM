@@ -1,17 +1,32 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { PlayerState, PluginInfo, UpdateStatus } from '../../shared/types'
 
-export function usePlayerState(): PlayerState | null {
+function sameTitlebar(a: PlayerState, b: PlayerState): boolean {
+  return a.hasTrack === b.hasTrack && a.isAd === b.isAd && a.title === b.title &&
+    a.artist === b.artist && a.artworkUrl === b.artworkUrl && a.isPlaying === b.isPlaying
+}
+
+export function useTitlebarState(): PlayerState | null {
+  return usePlayerState(sameTitlebar)
+}
+
+export function usePlayerState(equal?: (a: PlayerState, b: PlayerState) => boolean): PlayerState | null {
   const [state, setState] = useState<PlayerState | null>(null)
   useEffect(() => {
     let alive = true
-    void window.ytmd.player.getState().then((s) => alive && setState(s))
-    const off = window.ytmd.player.onState((s) => setState(s))
+    let last: PlayerState | null = null
+    const update = (s: PlayerState): void => {
+      if (!alive || (last && equal?.(last, s))) return
+      last = s
+      setState(s)
+    }
+    const off = window.ytmd.player.onState(update)
+    void window.ytmd.player.getState().then((s) => { if (!last) update(s) })
     return () => {
       alive = false
       off()
     }
-  }, [])
+  }, [equal])
   return state
 }
 

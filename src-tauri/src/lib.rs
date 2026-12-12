@@ -35,11 +35,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(w) = app.get_window("main") {
-                let _ = w.show();
-                let _ = w.unminimize();
-                let _ = w.set_focus();
-            }
+            windows::show_main(app);
         }))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -103,7 +99,7 @@ pub fn run() {
 
             // Start background plugin workers
             spawn_discord_worker(shared.clone(), settings.clone());
-            spawn_lyrics_worker(app.handle().clone(), shared.clone(), data_dir);
+            spawn_lyrics_worker(app.handle().clone(), shared.clone(), settings.clone(), data_dir);
             spawn_scrobbler_worker(shared.clone(), settings.clone());
             spawn_sponsorblock_worker(app.handle().clone(), shared, settings);
 
@@ -121,6 +117,7 @@ pub fn run() {
             commands::win_hide_mini,
             commands::win_pin_mini,
             commands::win_mini_mode,
+            commands::viz_demand,
             commands::player_get_state,
             commands::player_command,
             commands::plugins_list,
@@ -162,3 +159,8 @@ pub fn run() {
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
+
+// Tauri links the Common Controls v6 manifest to binaries, but not the lib test harness.
+#[cfg(all(test, windows, target_env = "gnu", target_arch = "x86_64"))]
+#[link(name = "libresource.a", kind = "static", modifiers = "+verbatim,-bundle")]
+unsafe extern "C" {}

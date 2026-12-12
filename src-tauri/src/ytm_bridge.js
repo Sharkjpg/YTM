@@ -222,12 +222,12 @@
     };
   };
 
-  let lastJson = '';
+  let policy = 'foreground';
+  let lastSnapshot;
   const pushState = (force) => {
     const snap = readSnapshot();
-    const json = JSON.stringify(snap);
-    if (force || json !== lastJson) {
-      lastJson = json;
+    if (force || !lastSnapshot || Object.keys(snap).some(key => snap[key] !== lastSnapshot[key])) {
+      lastSnapshot = snap;
       post('state', snap);
     }
   };
@@ -270,7 +270,7 @@
   let lastCanBack = false;
   setInterval(() => {
     hookVideo();
-    pushState(false);
+    if (policy !== 'tray-paused') pushState(false);
     const canBack = window.history.length > 1;
     if (canBack !== lastCanBack) {
       lastCanBack = canBack;
@@ -291,6 +291,7 @@
   window.__ytmdExec = (cmd) => {
     const p = getPlayer();
     const v = getVideo();
+    if (cmd.videoId && readSnapshot().videoId !== cmd.videoId) return;
     switch (cmd.type) {
       case 'snapshot':
         pushState(true);
@@ -371,12 +372,13 @@
       el.id = elId;
       (document.head || document.documentElement).appendChild(el);
     }
-    el.textContent = css;
+    if (el.textContent !== css) el.textContent = css;
   };
 
   let lowPower = false;
   let videoMode = { lowVideoRam: true, forceAudioOnly: false };
 
+  let appliedQuality;
   const applyVideoOptimizations = () => {
     const p = getPlayer();
     const v = getVideo();
@@ -384,7 +386,8 @@
       v.disablePictureInPicture = true;
     }
     const useTiny = lowPower || videoMode.lowVideoRam;
-    if (p) {
+    const id = lastSnapshot?.videoId;
+    if (p && (appliedQuality?.player !== p || appliedQuality.tiny !== useTiny || appliedQuality.id !== id)) {
       try {
         if (useTiny) {
           if (typeof p.setPlaybackQualityRange === 'function') p.setPlaybackQualityRange('tiny', 'tiny');
@@ -392,6 +395,7 @@
         } else {
           if (typeof p.setPlaybackQualityRange === 'function') p.setPlaybackQualityRange('tiny', 'hd1080');
         }
+        if (p.setPlaybackQualityRange || p.setPlaybackQuality) appliedQuality = { player: p, tiny: useTiny, id };
       } catch (_) {}
     }
     if (videoMode.forceAudioOnly) {
@@ -425,7 +429,15 @@
     }
   };
 
-  setInterval(applyVideoOptimizations, 3000);
+  window.__ytmdSetPolicy = (next) => {
+    policy = next;
+    window.__ytmdSetLowPower(next !== 'foreground');
+    if (next === 'foreground') pushState(false);
+  };
+
+  setInterval(() => {
+    if (policy !== 'tray-paused') applyVideoOptimizations();
+  }, 3000);
 
   // ---- Audio Graph (10-band EQ + Playback Speed + 32-band Visualizer)
   const EQ_FREQS = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
@@ -440,6 +452,7 @@
   let eqFilters = [];
   let analyser = null;
   let vizTimer = null;
+  let vizDemand = false;
   let audioConfig = { eqEnabled: false, eqPreset: 'flat', speed: 1.0, vizEnabled: false };
 
   const ensureAudioGraph = () => {
@@ -448,7 +461,7 @@
     if (audioConfig.speed && v.playbackRate !== audioConfig.speed) {
       v.playbackRate = audioConfig.speed;
     }
-    if (!audioConfig.eqEnabled && !audioConfig.vizEnabled) return;
+    if (!audioConfig.eqEnabled && !(vizDemand && audioConfig.vizEnabled)) return;
     if (!audioCtx) {
       try {
         const AC = window.AudioContext || window.webkitAudioContext;
@@ -482,21 +495,25 @@
   };
 
   const syncVizLoop = () => {
-    if (audioConfig.vizEnabled && !vizTimer) {
+    const active = vizDemand && audioConfig.vizEnabled && analyser;
+    if (active && !vizTimer) {
+      const buf = new Uint8Array(analyser.frequencyBinCount);
+      const bands = new Array(32);
       vizTimer = setInterval(() => {
-        if (!analyser || !audioConfig.vizEnabled) return;
-        const buf = new Uint8Array(analyser.frequencyBinCount);
         analyser.getByteFrequencyData(buf);
-        const bands = [];
-        for (let i = 0; i < 32; i++) {
-          bands.push(buf[i * 2] || 0);
-        }
+        for (let i = 0; i < bands.length; i++) bands[i] = buf[i * 2] || 0;
         post('viz', bands);
       }, 33);
-    } else if (!audioConfig.vizEnabled && vizTimer) {
+    } else if (!active && vizTimer) {
       clearInterval(vizTimer);
       vizTimer = null;
     }
+  };
+
+  window.__ytmdSetVizDemand = (active) => {
+    vizDemand = active;
+    if (active) ensureAudioGraph();
+    syncVizLoop();
   };
 
   window.__ytmdSetAudio = (cfg) => {

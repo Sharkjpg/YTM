@@ -189,13 +189,7 @@ pub fn resume(app: &AppHandle) {
     apply(app);
 }
 
-fn show_main(app: &AppHandle) {
-    if let Some(w) = app.get_window("main") {
-        let _ = w.show();
-        let _ = w.unminimize();
-        let _ = w.set_focus();
-    }
-}
+use crate::windows::show_main;
 
 /// Global-shortcut plugin handler: runs the action bound to the pressed shortcut.
 pub fn on_shortcut(app: &AppHandle, shortcut: &Shortcut, event: ShortcutEvent) {
@@ -222,6 +216,7 @@ pub fn on_shortcut(app: &AppHandle, shortcut: &Shortcut, event: ShortcutEvent) {
             if let Some(w) = app.get_window("main") {
                 let visible = w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false);
                 if visible && w.is_focused().unwrap_or(false) {
+                    crate::windows::set_mode(&w, &ctx.shared, crate::windows::WindowMode::Tray);
                     let _ = w.hide();
                 } else {
                     show_main(app);

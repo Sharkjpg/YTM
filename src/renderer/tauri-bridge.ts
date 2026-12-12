@@ -33,6 +33,10 @@ export function installTauriBridge(): void {
   const w = window as unknown as { __TAURI_INTERNALS__?: unknown; ytmd?: ShellApi }
   if (!w.__TAURI_INTERNALS__ || w.ytmd) return
 
+  let vizListeners = 0
+  const syncViz = (): void => {
+    void invoke('viz_demand', { active: vizListeners > 0 && !document.hidden })
+  }
   const api: ShellApi = {
     platform: 'win32',
     versions: { electron: '', chrome: 'WebView2', node: 'Rust' },
@@ -101,7 +105,20 @@ export function installTauriBridge(): void {
       onShow: (cb) => subscribe<null>('palette:show', () => cb())
     },
     viz: {
-      onFrame: (cb) => subscribe<number[]>('viz:frame', cb)
+      onFrame: (cb) => {
+        const off = subscribe<number[]>('viz:frame', cb)
+        if (++vizListeners === 1) {
+          document.addEventListener('visibilitychange', syncViz)
+          syncViz()
+        }
+        return () => {
+          off()
+          if (--vizListeners === 0) {
+            document.removeEventListener('visibilitychange', syncViz)
+            syncViz()
+          }
+        }
+      }
     },
     lyrics: {
       getCurrent: () => invoke<LyricsPayload>('lyrics_get'),

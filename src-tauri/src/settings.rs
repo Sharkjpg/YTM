@@ -119,7 +119,6 @@ pub struct SettingsStore {
     file_path: PathBuf,
     secret_keys: HashMap<String, HashSet<String>>,
     data: RwLock<AppSettings>,
-    save_tx: tokio::sync::mpsc::UnboundedSender<()>,
 }
 
 impl SettingsStore {
@@ -148,21 +147,11 @@ impl SettingsStore {
             }
         }
 
-        let (save_tx, mut save_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
-        let store_path = file_path.clone();
-
-        let store = Self {
+        Self {
             file_path,
-            secret_keys: secret_keys.clone(),
+            secret_keys,
             data: RwLock::new(loaded),
-            save_tx,
-        };
-
-        // Background debounced writer
-        let data_clone_path = store_path;
-        let _ = (data_clone_path, &mut save_rx);
-        // Note: explicit flush happens synchronously on set or via spawn in lib.rs
-        store
+        }
     }
 
     pub fn get_general(&self) -> GeneralSettings {
@@ -257,7 +246,6 @@ impl SettingsStore {
                 let _ = fs::rename(&tmp, &self.file_path);
             }
         }
-        let _ = self.save_tx.send(());
     }
 }
 

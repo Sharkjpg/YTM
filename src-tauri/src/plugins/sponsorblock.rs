@@ -13,16 +13,35 @@ struct SbSegment {
     category: String,
 }
 
-pub fn spawn_sponsorblock_worker(app: AppHandle, shared: Arc<AppSharedState>, settings: Arc<SettingsStore>) {
+pub fn spawn_sponsorblock_worker(
+    app: AppHandle,
+    shared: Arc<AppSharedState>,
+    settings: Arc<SettingsStore>,
+) {
     tauri::async_runtime::spawn(async move {
         let client = reqwest::Client::new();
         let mut rx = shared.player_tx.subscribe();
         let mut cache: HashMap<String, Vec<[f64; 2]>> = HashMap::new();
         let mut last_skip_to: f64 = -1.0;
 
-        while let Ok(state) = rx.recv().await {
+        let mut pending = None;
+        loop {
+            let state = match pending.take() {
+                Some(state) => state,
+                None => match shared.recv_player(&mut rx).await {
+                    Some(state) => state,
+                    None => break,
+                },
+            };
+            if !shared.player.read().same_track(&state) {
+                continue;
+            }
             let rec = settings.get_plugin("sponsorblock");
-            if rec.enabled == Some(false) || state.video_id.is_empty() || !state.is_playing || state.is_ad {
+            if rec.enabled == Some(false)
+                || state.video_id.is_empty()
+                || !state.is_playing
+                || state.is_ad
+            {
                 continue;
             }
             if !cache.contains_key(&state.video_id) {
@@ -30,16 +49,24 @@ pub fn spawn_sponsorblock_worker(app: AppHandle, shared: Arc<AppSharedState>, se
                     "https://sponsor.ajay.app/api/skipSegments?videoID={}&categories=[\"music_offtopic\",\"sponsor\",\"intro\",\"outro\"]",
                     urlencoding::encode(&state.video_id)
                 );
-                let segs = match client.get(&url).send().await {
-                    Ok(r) if r.status().is_success() => r
-                        .json::<Vec<SbSegment>>()
-                        .await
-                        .unwrap_or_default()
-                        .into_iter()
-                        .filter(|s| s.category == "music_offtopic" || s.category == "sponsor")
-                        .map(|s| s.segment)
-                        .collect(),
-                    _ => Vec::new(),
+                let fetch = async {
+                    match client.get(&url).send().await {
+                        Ok(r) if r.status().is_success() => r
+                            .json::<Vec<SbSegment>>()
+                            .await
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter(|s| s.category == "music_offtopic" || s.category == "sponsor")
+                            .map(|s| s.segment)
+                            .collect(),
+                        _ => Vec::new(),
+                    }
+                };
+                let Some(segs) = shared.while_current(&mut rx, &state, fetch).await else {
+                    rx = rx.resubscribe();
+                    let latest = shared.player.read().clone();
+                    pending = Some(latest);
+                    continue;
                 };
                 if cache.len() > 64 {
                     cache.clear();
@@ -47,11 +74,22 @@ pub fn spawn_sponsorblock_worker(app: AppHandle, shared: Arc<AppSharedState>, se
                 cache.insert(state.video_id.clone(), segs);
                 last_skip_to = -1.0;
             }
+            let latest = shared.player.read().clone();
+            if !latest.same_track(&state) || !latest.is_playing {
+                continue;
+            }
+            let state = latest;
             if let Some(segs) = cache.get(&state.video_id) {
                 for [start, end] in segs {
-                    if state.current_time >= *start && state.current_time < *end - 0.5 && (end - last_skip_to).abs() > 1.0 {
+                    if state.current_time >= *start
+                        && state.current_time < *end - 0.5
+                        && (end - last_skip_to).abs() > 1.0
+                    {
                         last_skip_to = *end;
-                        exec_ytm_command(&app, json!({ "type": "seek", "time": *end }));
+                        exec_ytm_command(
+                            &app,
+                            json!({ "type": "seek", "time": *end, "videoId": state.video_id }),
+                        );
                         break;
                     }
                 }

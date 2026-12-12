@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { NavState } from '../../shared/types'
-import { usePlayerState, usePlugins, useUpdateStatus } from '../hooks/useYtmd'
+import { useTitlebarState, usePlugins, useUpdateStatus } from '../hooks/useYtmd'
 import { Ticker } from './Ticker'
 import { BackIcon, CloseIcon, CommandIcon, ForwardIcon, GearIcon, LyricsIcon, MaximizeIcon, MinimizeIcon, MiniIcon, RestoreIcon } from './icons'
 
@@ -48,7 +48,7 @@ function useNavState(): NavState {
 }
 
 export function Titlebar(): React.JSX.Element {
-  const state = usePlayerState()
+  const state = useTitlebarState()
   const nav = useNavState()
   const { plugins } = usePlugins()
   const { newer } = useUpdateStatus()

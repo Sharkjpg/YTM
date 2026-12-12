@@ -329,13 +329,78 @@ pub struct AppSharedState {
     pub current_popover: parking_lot::RwLock<Option<String>>,
     pub pending_pair_prompt: parking_lot::RwLock<Option<PairPrompt>>,
     pub pair_responders: parking_lot::Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>,
+    pub window_mode: parking_lot::RwLock<crate::windows::WindowMode>,
     pub lyrics_visible: parking_lot::RwLock<bool>,
     pub settings_visible: parking_lot::RwLock<bool>,
     pub palette_visible: parking_lot::RwLock<bool>,
-    pub mini_pinned: parking_lot::RwLock<bool>,
+    pub viz_views: parking_lot::Mutex<std::collections::HashSet<String>>,
+    pub mini_visible: parking_lot::RwLock<bool>,
+    pub lyrics_changed: tokio::sync::Notify,
+    pub mini_card: parking_lot::RwLock<bool>,
+    pub mini_position: parking_lot::RwLock<Option<tauri::PhysicalPosition<i32>>>,
+}
+
+impl Default for AppSharedState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PlayerState {
+    pub fn same_track(&self, other: &Self) -> bool {
+        self.video_id == other.video_id
+            && self.has_track == other.has_track
+            && self.is_ad == other.is_ad
+            && self.title == other.title
+            && self.artist == other.artist
+    }
 }
 
 impl AppSharedState {
+    pub async fn while_current<T>(
+        &self,
+        rx: &mut broadcast::Receiver<PlayerState>,
+        track: &PlayerState,
+        work: impl std::future::Future<Output = T>,
+    ) -> Option<T> {
+        tokio::pin!(work);
+        loop {
+            if !self.player.read().same_track(track) {
+                return None;
+            }
+            tokio::select! {
+                next = self.recv_player(rx) => {
+                    if !next?.same_track(track) {
+                        return None;
+                    }
+                }
+                result = &mut work => return self.player.read().same_track(track).then_some(result),
+            }
+        }
+    }
+
+    pub async fn recv_player(
+        &self,
+        rx: &mut broadcast::Receiver<PlayerState>,
+    ) -> Option<PlayerState> {
+        match rx.recv().await {
+            Ok(state) => Some(state),
+            Err(broadcast::error::RecvError::Lagged(_)) => {
+                *rx = rx.resubscribe();
+                Some(self.player.read().clone())
+            }
+            Err(broadcast::error::RecvError::Closed) => None,
+        }
+    }
+
+    pub fn mini_size(&self) -> (f64, f64) {
+        if *self.mini_card.read() {
+            (320.0, 430.0)
+        } else {
+            (340.0, 110.0)
+        }
+    }
+
     pub fn new() -> Self {
         let (player_tx, _) = broadcast::channel(64);
         Self {
@@ -348,10 +413,15 @@ impl AppSharedState {
             current_popover: parking_lot::RwLock::new(None),
             pending_pair_prompt: parking_lot::RwLock::new(None),
             pair_responders: parking_lot::Mutex::new(HashMap::new()),
+            window_mode: Default::default(),
             lyrics_visible: parking_lot::RwLock::new(false),
             settings_visible: parking_lot::RwLock::new(false),
             palette_visible: parking_lot::RwLock::new(false),
-            mini_pinned: parking_lot::RwLock::new(false),
+            viz_views: Default::default(),
+            mini_visible: Default::default(),
+            lyrics_changed: Default::default(),
+            mini_card: parking_lot::RwLock::new(false),
+            mini_position: parking_lot::RwLock::new(None),
         }
     }
 }
@@ -361,4 +431,30 @@ pub fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn lagged_receiver_skips_backlog_and_continues() {
+        let shared = AppSharedState::new();
+        let mut rx = shared.player_tx.subscribe();
+        for n in 1..=100 {
+            shared.player.write().updated_at = n;
+            shared.player_tx.send(shared.player.read().clone()).unwrap();
+        }
+        assert_eq!(shared.recv_player(&mut rx).await.unwrap().updated_at, 100);
+        shared.player.write().updated_at = 101;
+        shared.player_tx.send(shared.player.read().clone()).unwrap();
+        assert_eq!(shared.recv_player(&mut rx).await.unwrap().updated_at, 101);
+    }
+
+    #[test]
+    fn mini_reopens_in_last_mode() {
+        let state = AppSharedState::new();
+        assert_eq!(state.mini_size(), (340.0, 110.0));
+        *state.mini_card.write() = true;
+        assert_eq!(state.mini_size(), (320.0, 430.0));
+    }
 }

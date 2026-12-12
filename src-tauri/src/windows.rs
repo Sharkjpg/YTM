@@ -75,8 +75,27 @@ pub fn ensure_overlay_webview(window: &Window, name: &str, route: &str) {
     let _ = window.add_child(WebviewBuilder::new(name, app_url(route)), pos, sz);
 }
 
+pub fn set_viz_demand(app: &AppHandle, shared: &AppSharedState, label: &str, active: bool) {
+    let mut views = shared.viz_views.lock();
+    let was_empty = views.is_empty();
+    if active {
+        views.insert(label.to_owned());
+    } else {
+        views.remove(label);
+    }
+    let needed = !views.is_empty();
+    drop(views);
+    if was_empty == needed {
+        if let Some(ytm) = app.get_webview("ytm") {
+            let _ = ytm.eval(format!("window.__ytmdSetVizDemand?.({needed})"));
+        }
+    }
+}
+
 pub fn destroy_overlay_webview(window: &Window, name: &str) {
     if let Some(wv) = window.get_webview(name) {
+        let shared = window.state::<crate::commands::BackendCtx>();
+        set_viz_demand(window.app_handle(), &shared.shared, name, false);
         let _ = wv.close();
     }
 }
@@ -153,6 +172,73 @@ pub fn layout_children(window: &Window, shared: &AppSharedState) {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum WindowMode {
+    #[default]
+    Foreground,
+    Minimized,
+    Tray,
+}
+
+impl WindowMode {
+    fn policy(self, playing: bool) -> &'static str {
+        match self {
+            Self::Foreground => "foreground",
+            Self::Minimized => "minimized",
+            Self::Tray if playing => "tray-playing",
+            Self::Tray => "tray-paused",
+        }
+    }
+}
+
+fn sync_policy(ytm: &tauri::Webview, shared: &AppSharedState) {
+    let mode = *shared.window_mode.read();
+    let policy = mode.policy(shared.player.read().is_playing);
+    let _ = ytm.eval(format!("window.__ytmdSetPolicy?.('{policy}')"));
+}
+
+pub fn set_mode(window: &Window, shared: &AppSharedState, mode: WindowMode) {
+    let previous = std::mem::replace(&mut *shared.window_mode.write(), mode);
+    if previous == mode {
+        return;
+    }
+    shared.lyrics_changed.notify_one();
+    let visible = mode == WindowMode::Foreground;
+    for view in window.webviews() {
+        if view.label() == "ytm" {
+            sync_policy(&view, shared);
+        }
+        #[cfg(windows)]
+        let _ = view.with_webview(move |wv| unsafe {
+            use webview2_com::Microsoft::Web::WebView2::Win32::{
+                ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+            };
+            use windows_core::Interface;
+            let controller = wv.controller();
+            let _ = controller.SetIsVisible(visible);
+            if let Ok(core) = controller.CoreWebView2().and_then(|core| core.cast::<ICoreWebView2_19>()) {
+                let _ = core.SetMemoryUsageTargetLevel(if visible {
+                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+                } else {
+                    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+                });
+            }
+        });
+    }
+}
+
+pub fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        if let Some(ctx) = app.try_state::<crate::commands::BackendCtx>() {
+            set_mode(&w, &ctx.shared, WindowMode::Foreground);
+        }
+        let _ = w.set_focus();
+    }
+}
+
 pub fn create_main_window(
     app: &AppHandle,
     shared: Arc<AppSharedState>,
@@ -201,9 +287,13 @@ pub fn create_main_window(
         WebviewUrl::External(YTM_URL.parse().unwrap()),
     )
     .initialization_script(include_str!("ytm_bridge.js"))
-    .on_page_load(move |_wv, payload| {
+    .on_page_load(move |wv, payload| {
         if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+            sync_policy(&wv, &ytm_shared);
             apply_ytm_styles(&ytm_app, &ytm_settings);
+            if !ytm_shared.viz_views.lock().is_empty() {
+                let _ = wv.eval("window.__ytmdSetVizDemand?.(true)");
+            }
             crate::plugins::player_bar::apply(&ytm_app, &ytm_settings);
         }
     });
@@ -254,17 +344,24 @@ pub fn create_main_window(
                                                 repeat: snap.repeat,
                                                 updated_at: now_ms(),
                                             };
-                                            *ytm_shared_msg.player.write() = next.clone();
+                                            let was_playing = std::mem::replace(&mut *ytm_shared_msg.player.write(), next.clone()).is_playing;
+                                            if was_playing != next.is_playing && *ytm_shared_msg.window_mode.read() == WindowMode::Tray {
+                                                if let Some(ytm) = ytm_app_msg.get_webview("ytm") {
+                                                    sync_policy(&ytm, &ytm_shared_msg);
+                                                }
+                                            }
                                             let _ = ytm_shared_msg.player_tx.send(next.clone());
                                             let _ = ytm_app_msg.emit("player:state", &next);
                                         }
-                                        BridgeMsg::Editing(_) => {}
+                                        BridgeMsg::Editing(editing) => { let _ = editing; }
                                         BridgeMsg::Nav(nav) => {
                                             *ytm_shared_msg.nav.write() = nav.clone();
                                             let _ = ytm_app_msg.emit("nav:state", &nav);
                                         }
                                         BridgeMsg::Viz(bands) => {
-                                            let _ = ytm_app_msg.emit("viz:frame", &bands);
+                                            if !ytm_shared_msg.viz_views.lock().is_empty() {
+                                                let _ = ytm_app_msg.emit("viz:frame", &bands);
+                                            }
                                         }
                                         BridgeMsg::Action(action) => {
                                             // Run off the WebView2 message callback: these create/resize webviews.
@@ -292,27 +389,20 @@ pub fn create_main_window(
 
     window.on_window_event(move |event| match event {
         WindowEvent::Resized(_) => {
-            layout_children(&win_clone, &shared_clone);
+            if win_clone.is_visible().unwrap_or(true) {
+                if win_clone.is_minimized().unwrap_or(false) {
+                    set_mode(&win_clone, &shared_clone, WindowMode::Minimized);
+                } else {
+                    layout_children(&win_clone, &shared_clone);
+                    set_mode(&win_clone, &shared_clone, WindowMode::Foreground);
+                }
+            }
             if let Ok(max) = win_clone.is_maximized() {
                 let _ = app_clone.emit("win:maximized-changed", max);
             }
-            let minimized = win_clone.is_minimized().unwrap_or(false);
-            if let Some(ytm) = win_clone.get_webview("ytm") {
-                let _ = ytm.eval(&format!("window.__ytmdSetLowPower && window.__ytmdSetLowPower({});", minimized));
-            }
         }
-        WindowEvent::Focused(focused) => {
-            if *focused {
-                if let Some(ytm) = win_clone.get_webview("ytm") {
-                    let _ = ytm.eval("window.__ytmdSetLowPower && window.__ytmdSetLowPower(false);");
-                    #[cfg(windows)]
-                    {
-                        let _ = ytm.with_webview(|wv| unsafe {
-                            let _ = wv.controller().SetIsVisible(true);
-                        });
-                    }
-                }
-            }
+        WindowEvent::Focused(true) if !win_clone.is_minimized().unwrap_or(false) => {
+            set_mode(&win_clone, &shared_clone, WindowMode::Foreground);
         }
         WindowEvent::CloseRequested { api, .. } => {
             let tray_rec = settings_clone.get_plugin("tray");
@@ -346,15 +436,7 @@ pub fn create_main_window(
 
             if tray_enabled && min_on_close {
                 api.prevent_close();
-                if let Some(ytm) = win_clone.get_webview("ytm") {
-                    let _ = ytm.eval("window.__ytmdSetLowPower && window.__ytmdSetLowPower(true);");
-                    #[cfg(windows)]
-                    {
-                        let _ = ytm.with_webview(|wv| unsafe {
-                            let _ = wv.controller().SetIsVisible(false);
-                        });
-                    }
-                }
+                set_mode(&win_clone, &shared_clone, WindowMode::Tray);
                 let _ = win_clone.hide();
             }
         }
@@ -380,13 +462,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
 
     builder
         .on_menu_event(|app, event| match event.id.as_ref() {
-            "show" => {
-                if let Some(w) = app.get_window("main") {
-                    let _ = w.show();
-                    let _ = w.unminimize();
-                    let _ = w.set_focus();
-                }
-            }
+            "show" => show_main(app),
             "toggle" => crate::plugins::stream_deck_api::exec_ytm_command(app, serde_json::json!({ "type": "toggle" })),
             "next" => crate::plugins::stream_deck_api::exec_ytm_command(app, serde_json::json!({ "type": "next" })),
             "prev" => crate::plugins::stream_deck_api::exec_ytm_command(app, serde_json::json!({ "type": "previous" })),
@@ -395,15 +471,23 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         })
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click { button: MouseButton::Left, .. } = event {
-                let app = tray.app_handle();
-                if let Some(w) = app.get_window("main") {
-                    let _ = w.show();
-                    let _ = w.unminimize();
-                    let _ = w.set_focus();
-                }
+                show_main(tray.app_handle());
             }
         })
         .build(app)?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn background_policy_distinguishes_paused_tray() {
+        assert_eq!(WindowMode::Foreground.policy(false), "foreground");
+        assert_eq!(WindowMode::Minimized.policy(true), "minimized");
+        assert_eq!(WindowMode::Tray.policy(true), "tray-playing");
+        assert_eq!(WindowMode::Tray.policy(false), "tray-paused");
+    }
 }

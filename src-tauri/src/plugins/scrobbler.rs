@@ -9,7 +9,7 @@ pub fn spawn_scrobbler_worker(shared: Arc<AppSharedState>, settings: Arc<Setting
         let mut rx = shared.player_tx.subscribe();
         let mut scrobbled_key = String::new();
 
-        while let Ok(state) = rx.recv().await {
+        while let Some(state) = shared.recv_player(&mut rx).await {
             let rec = settings.get_plugin("scrobbler");
             if rec.enabled != Some(true) || !state.has_track || state.is_ad || !state.is_playing {
                 continue;

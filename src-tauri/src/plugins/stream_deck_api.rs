@@ -139,6 +139,50 @@ async fn handle_pair_ready(headers: HeaderMap) -> Result<Json<Value>, (StatusCod
     Ok(Json(json!({ "ready": true })))
 }
 
+struct PendingPair<'a> {
+    shared: &'a AppSharedState,
+    id: String,
+    app: Option<&'a AppHandle>,
+}
+
+impl<'a> PendingPair<'a> {
+    fn start(shared: &'a AppSharedState, prompt: PairPrompt) -> (Self, tokio::sync::oneshot::Receiver<bool>) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let id = prompt.id.clone();
+        let mut pending = shared.pending_pair_prompt.write();
+        *pending = Some(prompt);
+        *shared.current_popover.write() = Some("pair".into());
+        shared.pair_responders.lock().insert(id.clone(), tx);
+        (Self { shared, id, app: None }, rx)
+    }
+}
+
+impl Drop for PendingPair<'_> {
+    fn drop(&mut self) {
+        if finish_pair(self.shared, &self.id, false) {
+            if let Some(w) = self.app.and_then(|app| app.get_window("main")) {
+                crate::windows::layout_children(&w, self.shared);
+            }
+        }
+    }
+}
+
+pub fn finish_pair(shared: &AppSharedState, id: &str, allow: bool) -> bool {
+    let mut pending = shared.pending_pair_prompt.write();
+    let matches = pending.as_ref().is_some_and(|p| p.id == id);
+    if matches {
+        *pending = None;
+        let mut popover = shared.current_popover.write();
+        if popover.as_deref() == Some("pair") {
+            *popover = None;
+        }
+    }
+    if let Some(tx) = shared.pair_responders.lock().remove(id) {
+        let _ = tx.send(matches && allow);
+    }
+    matches
+}
+
 async fn handle_pair_request(
     State(st): State<Arc<StreamDeckServerState>>,
     headers: HeaderMap,
@@ -149,15 +193,10 @@ async fn handle_pair_request(
     let code = format!("{:06}", rand::thread_rng().gen_range(0..1_000_000));
     let client = body.client.unwrap_or_else(|| "Stream Deck".to_string());
 
-    let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
-    {
-        *st.shared.pending_pair_prompt.write() = Some(PairPrompt {
-            id: id.clone(),
-            client,
-            code: code.clone(),
-        });
-        *st.shared.current_popover.write() = Some("pair".to_string());
-        st.shared.pair_responders.lock().insert(id.clone(), tx);
+    let (mut guard, rx) = PendingPair::start(&st.shared, PairPrompt { id, client, code });
+    guard.app = Some(&st.app);
+    if let Some(w) = st.app.get_window("main") {
+        crate::windows::layout_children(&w, &st.shared);
     }
     let _ = st.app.emit("popover:show", "pair");
 
@@ -167,6 +206,7 @@ async fn handle_pair_request(
         .and_then(|r| r.ok())
         .unwrap_or(false);
 
+    drop(guard);
     if allowed {
         let token = get_configured_token(&st.settings).unwrap_or_else(|| {
             let t = uuid::Uuid::new_v4().to_string().replace('-', "");
@@ -214,7 +254,8 @@ async fn ws_loop(mut socket: WebSocket, st: Arc<StreamDeckServerState>) {
 
     loop {
         tokio::select! {
-            Ok(state) = rx.recv() => {
+            next = st.shared.recv_player(&mut rx) => {
+                    let Some(state) = next else { break };
                 if let Ok(txt) = serde_json::to_string(&json!({ "type": "state", "data": state })) {
                     if socket.send(Message::Text(txt.into())).await.is_err() {
                         break;
@@ -264,4 +305,24 @@ pub fn spawn_server(state: Arc<StreamDeckServerState>, port: u16) {
             let _ = axum::serve(listener, router).await;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn pairing_timeout_and_cancel_only_clear_matching_prompt() {
+        let shared = AppSharedState::new();
+        let prompt = |id: &str| PairPrompt { id: id.into(), client: String::new(), code: String::new() };
+        let (old, _rx) = PendingPair::start(&shared, prompt("old"));
+        let (current, rx) = PendingPair::start(&shared, prompt("current"));
+        drop(old);
+        assert_eq!(shared.pending_pair_prompt.read().as_ref().unwrap().id, "current");
+        assert!(tokio::time::timeout(std::time::Duration::ZERO, rx).await.is_err());
+        drop(current);
+        assert!(shared.pending_pair_prompt.read().is_none());
+        assert!(shared.current_popover.read().is_none());
+        assert!(shared.pair_responders.lock().is_empty());
+    }
 }

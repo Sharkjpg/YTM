@@ -85,49 +85,81 @@ pub fn settings_take_tab(ctx: State<BackendCtx>) -> Option<String> {
 
 #[tauri::command]
 pub fn win_toggle_mini(app: AppHandle, ctx: State<BackendCtx>) {
-    if let Some(mini) = app.get_webview_window("mini") {
-        if mini.is_visible().unwrap_or(false) {
-            let _ = mini.hide();
-        } else {
-            let _ = mini.show();
-            let _ = mini.set_focus();
-        }
+    if app.get_webview_window("mini").is_some() {
+        win_hide_mini(app);
     } else {
-        let pinned = *ctx.shared.mini_pinned.read();
-        let _ = WebviewWindowBuilder::new(&app, "mini", app_url("mini"))
+        let (width, height) = ctx.shared.mini_size();
+        if let Ok(mini) = WebviewWindowBuilder::new(&app, "mini", app_url("mini"))
             .title("YTM Mini Player")
-            .inner_size(340.0, 110.0)
+            .inner_size(width, height)
+            .visible(false)
             .decorations(false)
             .resizable(false)
-            .always_on_top(pinned)
-            .build();
+            .always_on_top(mini_pinned(&ctx.settings))
+            .build()
+        {
+            if let Some(pos) = *ctx.shared.mini_position.read() {
+                let _ = mini.set_position(pos);
+            }
+            let shared = ctx.shared.clone();
+            let handle = app.clone();
+            let mini_window = mini.clone();
+            mini.on_window_event(move |event| {
+                if matches!(event, tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Destroyed) {
+                    let visible = !matches!(event, tauri::WindowEvent::Destroyed)
+                        && !mini_window.is_minimized().unwrap_or(false);
+                    if std::mem::replace(&mut *shared.mini_visible.write(), visible) != visible {
+                        shared.lyrics_changed.notify_one();
+                    }
+                }
+                if matches!(event, tauri::WindowEvent::Destroyed) {
+                    crate::windows::set_viz_demand(&handle, &shared, "mini", false);
+                }
+                if let tauri::WindowEvent::Moved(pos) = event {
+                    if pos.x != -32000 && pos.y != -32000 {
+                        *shared.mini_position.write() = Some(*pos);
+                    }
+                }
+            });
+            if mini.show().is_ok() {
+                *ctx.shared.mini_visible.write() = true;
+                ctx.shared.lyrics_changed.notify_one();
+            }
+            let _ = mini.set_focus();
+        }
     }
+}
+
+fn mini_pinned(settings: &SettingsStore) -> bool {
+    !matches!(settings.get_plugin("mini-player").settings.as_ref()
+        .and_then(|m| m.get("alwaysOnTop")), Some(SettingValue::Bool(false)))
 }
 
 #[tauri::command]
 pub fn win_hide_mini(app: AppHandle) {
     if let Some(mini) = app.get_webview_window("mini") {
-        let _ = mini.hide();
+        let _ = mini.destroy();
     }
 }
 
 #[tauri::command]
 pub fn win_pin_mini(app: AppHandle, ctx: State<BackendCtx>, pinned: bool) {
-    *ctx.shared.mini_pinned.write() = pinned;
+    let patch = HashMap::from([("alwaysOnTop".into(), SettingValue::Bool(pinned))]);
+    plugins_set_settings(app, ctx, "mini-player".into(), patch);
+}
+
+#[tauri::command]
+pub fn win_mini_mode(app: AppHandle, ctx: State<BackendCtx>, mode: String) {
+    *ctx.shared.mini_card.write() = mode == "card";
     if let Some(mini) = app.get_webview_window("mini") {
-        let _ = mini.set_always_on_top(pinned);
+        let (width, height) = ctx.shared.mini_size();
+        let _ = mini.set_size(LogicalSize::new(width, height));
     }
 }
 
 #[tauri::command]
-pub fn win_mini_mode(app: AppHandle, mode: String) {
-    if let Some(mini) = app.get_webview_window("mini") {
-        if mode == "card" {
-            let _ = mini.set_size(LogicalSize::new(320.0, 430.0));
-        } else {
-            let _ = mini.set_size(LogicalSize::new(340.0, 110.0));
-        }
-    }
+pub fn viz_demand(view: tauri::Webview, ctx: State<BackendCtx>, active: bool) {
+    crate::windows::set_viz_demand(view.app_handle(), &ctx.shared, view.label(), active);
 }
 
 #[tauri::command]
@@ -183,6 +215,14 @@ pub fn plugins_list(ctx: State<BackendCtx>) -> Vec<PluginInfo> {
 
 /// Side effects of a plugin's enabled flag or settings changing (re-register hotkeys, refresh player-bar buttons).
 fn after_plugin_change(app: &AppHandle, ctx: &BackendCtx, id: &str) {
+    if id == "lyrics" {
+        ctx.shared.lyrics_changed.notify_one();
+    }
+    if id == "mini-player" {
+        if let Some(mini) = app.get_webview_window("mini") {
+            let _ = mini.set_always_on_top(mini_pinned(&ctx.settings));
+        }
+    }
     if id == hotkeys::PLUGIN_ID {
         hotkeys::apply(app);
     }
@@ -236,6 +276,14 @@ fn plugins_list_internal(ctx: &BackendCtx) -> Vec<PluginInfo> {
 
 #[tauri::command]
 pub fn plugins_run_action(app: AppHandle, ctx: State<BackendCtx>, id: String, action_id: String) {
+    if id == "lyrics" {
+        ctx.shared.lyrics_changed.notify_one();
+    }
+    if id == "mini-player" {
+        if let Some(mini) = app.get_webview_window("mini") {
+            let _ = mini.set_always_on_top(mini_pinned(&ctx.settings));
+        }
+    }
     if id == hotkeys::PLUGIN_ID {
         match action_id.as_str() {
             "suspend" => hotkeys::suspend(&app),
@@ -354,6 +402,7 @@ pub fn backup_import(app: AppHandle, ctx: State<BackendCtx>) -> String {
             if let Ok(raw) = std::fs::read_to_string(p) {
                 match ctx.settings.import_json(&raw) {
                     Ok(()) => {
+                        ctx.shared.lyrics_changed.notify_one();
                         hotkeys::apply(&app);
                         player_bar::apply(&app, &ctx.settings);
                         let list = plugins_list_internal(&ctx);
@@ -416,10 +465,8 @@ pub fn pair_prompt(ctx: State<BackendCtx>) -> Option<PairPrompt> {
 
 #[tauri::command]
 pub fn pair_answer(app: AppHandle, ctx: State<BackendCtx>, id: String, allow: bool) {
-    *ctx.shared.pending_pair_prompt.write() = None;
-    *ctx.shared.current_popover.write() = None;
-    if let Some(tx) = ctx.shared.pair_responders.lock().remove(&id) {
-        let _ = tx.send(allow);
+    if !plugins::stream_deck_api::finish_pair(&ctx.shared, &id, allow) {
+        return;
     }
     if let Some(w) = app.get_window("main") {
         layout_children(&w, &ctx.shared);
@@ -483,12 +530,11 @@ pub fn lyrics_get(ctx: State<BackendCtx>) -> LyricsPayload {
 
 #[tauri::command]
 pub fn lyrics_toggle(app: AppHandle, ctx: State<BackendCtx>) {
-    let next = {
-        let mut v = ctx.shared.lyrics_visible.write();
-        *v = !*v;
-        *v
-    };
-    let _ = next;
+    {
+        let mut visible = ctx.shared.lyrics_visible.write();
+        *visible = !*visible;
+    }
+    ctx.shared.lyrics_changed.notify_one();
     if let Some(w) = app.get_window("main") {
         layout_children(&w, &ctx.shared);
     }
@@ -497,6 +543,7 @@ pub fn lyrics_toggle(app: AppHandle, ctx: State<BackendCtx>) {
 #[tauri::command]
 pub fn lyrics_close(app: AppHandle, ctx: State<BackendCtx>) {
     *ctx.shared.lyrics_visible.write() = false;
+    ctx.shared.lyrics_changed.notify_one();
     if let Some(w) = app.get_window("main") {
         layout_children(&w, &ctx.shared);
     }

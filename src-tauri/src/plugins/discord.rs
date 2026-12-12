@@ -11,7 +11,7 @@ pub fn spawn_discord_worker(shared: Arc<AppSharedState>, settings: Arc<SettingsS
     tauri::async_runtime::spawn(async move {
         let mut rx = shared.player_tx.subscribe();
         let mut last_key = String::new();
-        while let Ok(state) = rx.recv().await {
+        while let Some(state) = shared.recv_player(&mut rx).await {
             let rec = settings.get_plugin("discord");
             if rec.enabled == Some(false) {
                 continue;
