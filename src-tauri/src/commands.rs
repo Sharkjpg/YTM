@@ -1,5 +1,7 @@
 use crate::plugins;
 use crate::plugins::appearance::{apply_ytm_styles, get_appearance_vars};
+use crate::plugins::hotkeys::{self, HotkeyState};
+use crate::plugins::player_bar;
 use crate::plugins::sleep_timer::SleepTimerManager;
 use crate::plugins::stream_deck_api::{exec_ytm_command, StreamDeckServerState};
 use crate::plugins::updater::check_for_updates;
@@ -21,6 +23,7 @@ pub struct BackendCtx {
     pub settings: Arc<SettingsStore>,
     pub sd_state: Arc<StreamDeckServerState>,
     pub sleep_timer: Arc<SleepTimerManager>,
+    pub hotkeys: Arc<HotkeyState>,
 }
 
 #[tauri::command]
@@ -175,12 +178,21 @@ pub fn plugins_list(ctx: State<BackendCtx>) -> Vec<PluginInfo> {
         })
         .unwrap_or(26538);
     let clients = ctx.sd_state.ws_clients.load(Ordering::Relaxed);
-    plugins::list_plugins(&ctx.settings, true, clients, port)
+    plugins::list_plugins(&ctx.settings, true, clients, port, &ctx.hotkeys.problems_json())
+}
+
+/// Side effects of a plugin's enabled flag or settings changing (re-register hotkeys, refresh player-bar buttons).
+fn after_plugin_change(app: &AppHandle, ctx: &BackendCtx, id: &str) {
+    if id == hotkeys::PLUGIN_ID {
+        hotkeys::apply(app);
+    }
+    player_bar::apply(app, &ctx.settings);
 }
 
 #[tauri::command]
 pub fn plugins_set_enabled(app: AppHandle, ctx: State<BackendCtx>, id: String, enabled: bool) {
     ctx.settings.set_plugin(&id, Some(enabled), None);
+    after_plugin_change(&app, &ctx, &id);
     if id == "appearance" || id == "enhancements" || id == "playback-polish" || id == "equalizer" || id == "sound" || id == "visualizer" {
         apply_ytm_styles(&app, &ctx.settings);
         let vars = get_appearance_vars(&ctx.settings);
@@ -198,6 +210,7 @@ pub fn plugins_set_settings(
     patch: HashMap<String, SettingValue>,
 ) {
     ctx.settings.set_plugin(&id, None, Some(patch));
+    after_plugin_change(&app, &ctx, &id);
     if id == "appearance" || id == "enhancements" || id == "playback-polish" || id == "equalizer" || id == "sound" || id == "visualizer" {
         apply_ytm_styles(&app, &ctx.settings);
         let vars = get_appearance_vars(&ctx.settings);
@@ -218,11 +231,21 @@ fn plugins_list_internal(ctx: &BackendCtx) -> Vec<PluginInfo> {
         })
         .unwrap_or(26538);
     let clients = ctx.sd_state.ws_clients.load(Ordering::Relaxed);
-    plugins::list_plugins(&ctx.settings, true, clients, port)
+    plugins::list_plugins(&ctx.settings, true, clients, port, &ctx.hotkeys.problems_json())
 }
 
 #[tauri::command]
-pub fn plugins_run_action(_app: AppHandle, _id: String, _action_id: String) {}
+pub fn plugins_run_action(app: AppHandle, ctx: State<BackendCtx>, id: String, action_id: String) {
+    if id == hotkeys::PLUGIN_ID {
+        match action_id.as_str() {
+            "suspend" => hotkeys::suspend(&app),
+            "resume" => hotkeys::resume(&app),
+            _ => return,
+        }
+        let list = plugins_list_internal(&ctx);
+        let _ = app.emit("plugins:changed", &list);
+    }
+}
 
 #[tauri::command]
 pub fn plugins_reveal_secret(ctx: State<BackendCtx>, id: String, key: String) -> String {
@@ -331,6 +354,8 @@ pub fn backup_import(app: AppHandle, ctx: State<BackendCtx>) -> String {
             if let Ok(raw) = std::fs::read_to_string(p) {
                 match ctx.settings.import_json(&raw) {
                     Ok(()) => {
+                        hotkeys::apply(&app);
+                        player_bar::apply(&app, &ctx.settings);
                         let list = plugins_list_internal(&ctx);
                         let _ = app.emit("plugins:changed", &list);
                         return "Settings imported successfully.".to_string();

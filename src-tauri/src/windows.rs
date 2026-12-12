@@ -19,6 +19,21 @@ enum BridgeMsg {
     Editing(bool),
     Nav(NavState),
     Viz(Vec<u8>),
+    /// A player-bar add-on button was clicked.
+    Action(String),
+}
+
+/// A click on one of our player-bar buttons (see player_bar.rs / ytm_bridge.js).
+fn run_bar_action(app: &AppHandle, action: &str) {
+    use crate::commands::{lyrics_toggle, popover_show, win_toggle_mini, BackendCtx};
+    let Some(ctx) = app.try_state::<BackendCtx>() else { return };
+    match action {
+        "lyrics" => lyrics_toggle(app.clone(), ctx),
+        "equalizer" => popover_show(app.clone(), ctx, "eq".into()),
+        "sleepTimer" => popover_show(app.clone(), ctx, "sleep".into()),
+        "miniPlayer" => win_toggle_mini(app.clone(), ctx),
+        _ => {}
+    }
 }
 
 pub fn app_url(route: &str) -> WebviewUrl {
@@ -189,6 +204,7 @@ pub fn create_main_window(
     .on_page_load(move |_wv, payload| {
         if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
             apply_ytm_styles(&ytm_app, &ytm_settings);
+            crate::plugins::player_bar::apply(&ytm_app, &ytm_settings);
         }
     });
 
@@ -249,6 +265,11 @@ pub fn create_main_window(
                                         }
                                         BridgeMsg::Viz(bands) => {
                                             let _ = ytm_app_msg.emit("viz:frame", &bands);
+                                        }
+                                        BridgeMsg::Action(action) => {
+                                            // Run off the WebView2 message callback: these create/resize webviews.
+                                            let app = ytm_app_msg.clone();
+                                            let _ = ytm_app_msg.clone().run_on_main_thread(move || run_bar_action(&app, &action));
                                         }
                                     }
                                 }

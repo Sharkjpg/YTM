@@ -168,8 +168,8 @@ describe('settings schema: categories and search', () => {
     fields: labels.map((label, i) => ({ type: 'boolean' as const, key: `k${i}`, label }))
   })
 
-  it('has the seven categories, in order', () => {
-    expect(SETTINGS_TABS.map((t) => t.id)).toEqual(['appearance', 'playback', 'lyrics', 'devices', 'shortcuts', 'system', 'account'])
+  it('has the eight categories, in order', () => {
+    expect(SETTINGS_TABS.map((t) => t.id)).toEqual(['appearance', 'addons', 'playback', 'lyrics', 'devices', 'shortcuts', 'system', 'account'])
   })
 
   it('assigns every known plugin to a category that exists; unknown plugins land in "system"', () => {

@@ -1,6 +1,8 @@
 pub mod appearance;
 pub mod discord;
+pub mod hotkeys;
 pub mod lyrics;
+pub mod player_bar;
 pub mod scrobbler;
 pub mod sleep_timer;
 pub mod sponsorblock;
@@ -307,7 +309,10 @@ pub fn builtin_metas() -> Vec<PluginMeta> {
             name: "Global Hotkeys",
             description: "System-wide keyboard shortcuts.",
             default_enabled: true,
-            defaults: vec![],
+            defaults: hotkeys::GLOBAL_DEFAULTS
+                .iter()
+                .map(|(id, accel)| (*id, SettingValue::String(accel.to_string())))
+                .collect(),
             fields: vec![],
             secret_keys: vec![],
         },
@@ -317,6 +322,18 @@ pub fn builtin_metas() -> Vec<PluginMeta> {
             description: "In-app keyboard shortcuts.",
             default_enabled: true,
             defaults: vec![],
+            fields: vec![],
+            secret_keys: vec![],
+        },
+        PluginMeta {
+            id: player_bar::PLUGIN_ID,
+            name: "Player Bar Buttons",
+            description: "Quick buttons for add-ons on the bottom player bar.",
+            default_enabled: true,
+            defaults: player_bar::BAR_ADDONS
+                .iter()
+                .map(|a| (a.key, SettingValue::Bool(true)))
+                .collect(),
             fields: vec![],
             secret_keys: vec![],
         },
@@ -354,7 +371,13 @@ pub fn collect_secret_keys() -> HashMap<String, HashSet<String>> {
     out
 }
 
-pub fn list_plugins(store: &SettingsStore, mask_secrets: bool, stream_deck_clients: usize, stream_deck_port: u16) -> Vec<PluginInfo> {
+pub fn list_plugins(
+    store: &SettingsStore,
+    mask_secrets: bool,
+    stream_deck_clients: usize,
+    stream_deck_port: u16,
+    hotkey_problems: &str,
+) -> Vec<PluginInfo> {
     builtin_metas()
         .into_iter()
         .map(|meta| {
@@ -382,6 +405,9 @@ pub fn list_plugins(store: &SettingsStore, mask_secrets: bool, stream_deck_clien
             if meta.id == "stream-deck-api" {
                 status.insert("port".to_string(), SettingValue::Number(stream_deck_port as f64));
                 status.insert("clients".to_string(), SettingValue::Number(stream_deck_clients as f64));
+            }
+            if meta.id == hotkeys::PLUGIN_ID {
+                status.insert("problems".to_string(), SettingValue::String(hotkey_problems.to_string()));
             }
             PluginInfo {
                 id: meta.id.to_string(),

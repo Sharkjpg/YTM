@@ -83,7 +83,7 @@ export function ShortcutsTab(): React.JSX.Element {
 
       const valid = scope === 'global' ? normalizeAccelerator(accel) : normalizeAppAccelerator(accel)
       if (!valid) {
-        setNotice({ scope, id, text: scope === 'global' ? 'A global shortcut needs Ctrl, Alt or the Windows key together with another key.' : 'That key cannot be used.' })
+        setNotice({ scope, id, text: scope === 'global' ? 'A global shortcut needs Ctrl, Alt or the Windows key together with another key, or a function key (F1-F24) on its own.' : 'That key cannot be used.' })
         return stopRecording()
       }
       const other = defs(scope).find((d) => d.id !== id && valueOf(scope, d.id) !== '' && accelKey(valueOf(scope, d.id)) === accelKey(valid))

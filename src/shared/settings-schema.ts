@@ -1,10 +1,10 @@
 /**
- * Structure of the Settings window: six categories, which plugin lives in which, and the search that
+ * Structure of the Settings window: the categories, which plugin lives in which, and the search that
  * filters across all of them. Pure, so it is unit-tested and shared by the UI and anything that deep-links.
  */
 import type { PluginInfo } from './types'
 
-export type SettingsTabId = 'appearance' | 'playback' | 'lyrics' | 'devices' | 'shortcuts' | 'system' | 'account'
+export type SettingsTabId = 'appearance' | 'addons' | 'playback' | 'lyrics' | 'devices' | 'shortcuts' | 'system' | 'account'
 
 export interface SettingsTab {
   id: SettingsTabId
@@ -14,6 +14,7 @@ export interface SettingsTab {
 
 export const SETTINGS_TABS: SettingsTab[] = [
   { id: 'appearance', label: 'Appearance & Theme', blurb: 'Theme mode, accent, player bar, fonts, sidebar and custom CSS.' },
+  { id: 'addons', label: 'Add-ons', blurb: 'Turn add-ons on or off, and choose which ones get a button on the bottom player bar.' },
   { id: 'playback', label: 'Playback & Audio', blurb: 'Equalizer, normalizer, speed, transitions, SponsorBlock and sleep timer.' },
   { id: 'lyrics', label: 'Lyrics & Visuals', blurb: 'Better Lyrics and the lyrics view.' },
   { id: 'devices', label: 'Devices & Integrations', blurb: 'Stream Deck, Discord, scrobbling and listening stats.' },
@@ -42,7 +43,8 @@ export const PLUGIN_TAB: Record<string, SettingsTabId> = {
   'mini-player': 'system',
   hotkeys: 'shortcuts',
   'app-shortcuts': 'shortcuts',
-  notifications: 'system'
+  notifications: 'system',
+  'player-bar': 'addons'
 }
 
 /** Display order of plugin cards inside a category. */
@@ -66,7 +68,7 @@ const PLUGIN_ORDER = [
 ]
 
 /** Plugins whose settings have a dedicated panel (so they get no generic card): the shortcut plugins and Appearance. */
-export const PANEL_PLUGINS: ReadonlySet<string> = new Set(['appearance', 'hotkeys', 'app-shortcuts'])
+export const PANEL_PLUGINS: ReadonlySet<string> = new Set(['appearance', 'hotkeys', 'app-shortcuts', 'player-bar'])
 
 export function tabOfPlugin(id: string): SettingsTabId {
   return PLUGIN_TAB[id] ?? 'system'
@@ -82,6 +84,7 @@ export interface PanelDef {
 
 export const PANELS: PanelDef[] = [
   { id: 'theme', tab: 'appearance', title: 'Theme & look', keywords: 'theme mode dynamic album oled black classic accent color player bar glass docked font scale sidebar hide upgrade samples explore podcasts compact custom css background gradient image blur' },
+  { id: 'addons', tab: 'addons', title: 'Add-ons & player bar', keywords: 'addons add-ons plugins extensions enable disable turn on off player bar bottom bar buttons quick lyrics equalizer sleep timer mini player' },
   { id: 'shortcuts', tab: 'shortcuts', title: 'Keyboard shortcuts', keywords: 'hotkeys keybind keys global system-wide in-app record click press conflict reset media keys play pause next previous volume mute like dislike mini player palette seek space search equalizer' },
   { id: 'startup', tab: 'system', title: 'Startup & media keys', keywords: 'launch startup windows login media keys smtc global shortcuts' },
   { id: 'signin', tab: 'account', title: 'Sign in & account', keywords: 'sign in google account cookie curl device code sign out switch account' },

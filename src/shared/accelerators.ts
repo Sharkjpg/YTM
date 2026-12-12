@@ -1,7 +1,8 @@
 /**
  * Parsing and validation of global hotkey accelerators ("Ctrl+Alt+Space"). Pure so the rules are tested:
- * a global shortcut without a modifier would hijack a plain key everywhere, so one is required (media keys
- * excepted), and exactly one non-modifier key must be present.
+ * a global shortcut without a modifier would hijack a plain key everywhere, so one is required (media keys and the
+ * function keys F1-F24 excepted, since those rarely mean anything while typing), and exactly one non-modifier key must
+ * be present.
  */
 
 const MODIFIERS: Record<string, string> = {
@@ -53,6 +54,16 @@ const MEDIA_KEYS: Record<string, string> = {
   volumemute: 'VolumeMute'
 }
 
+/** Function keys ("F7") may be bound on their own, like media keys. */
+export function isFunctionKey(key: string): boolean {
+  return /^F([1-9]|1\d|2[0-4])$/.test(key)
+}
+
+/** Keys that may be a global hotkey without any modifier. */
+function isBareGlobalKey(key: string): boolean {
+  return Object.values(MEDIA_KEYS).includes(key) || isFunctionKey(key)
+}
+
 const MODIFIER_ORDER = ['CommandOrControl', 'Ctrl', 'Alt', 'Shift', 'Super']
 
 function normalizeKey(raw: string): string | null {
@@ -91,8 +102,7 @@ export function normalizeAccelerator(input: unknown): string | null {
   }
   if (key === null) return null
   if (modifiers.has('CommandOrControl') && modifiers.has('Ctrl')) return null
-  const isMedia = Object.values(MEDIA_KEYS).includes(key)
-  if (modifiers.size === 0 && !isMedia) return null
+  if (modifiers.size === 0 && !isBareGlobalKey(key)) return null
   const mods = MODIFIER_ORDER.filter((m) => modifiers.has(m))
   return [...mods, key].join('+')
 }
@@ -114,7 +124,7 @@ export function planHotkeys(config: Record<string, unknown>, actions: readonly s
     if (typeof raw !== 'string' || raw.trim() === '') continue
     const accel = normalizeAccelerator(raw)
     if (!accel) {
-      problems[action] = `"${raw}" is not a valid shortcut (needs a modifier such as Ctrl or Alt, plus one key)`
+      problems[action] = `"${raw}" is not a valid shortcut (needs a modifier such as Ctrl or Alt plus one key, or a single F1-F24 / media key)`
       continue
     }
     const taken = owner.get(accel.toLowerCase())

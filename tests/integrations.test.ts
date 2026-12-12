@@ -19,12 +19,14 @@ describe('global hotkey accelerators', () => {
     expect(normalizeAccelerator('ctrl+alt+/')).toBe('Ctrl+Alt+/')
   })
 
-  it('requires a modifier (media keys excepted) and exactly one key', () => {
-    for (const bad of ['', 'a', 'space', 'F5', 'Ctrl', 'Ctrl+Alt', 'Ctrl+A+B', 'Ctrl+Ctrl+A', 'Ctrl+CommandOrControl+A', 'Ctrl+Banana', 'Ctrl+F25', 'x'.repeat(80), 42, null, undefined]) {
+  it('requires a modifier (media and function keys excepted) and exactly one key', () => {
+    for (const bad of ['', 'a', 'space', 'F25', 'Ctrl', 'Ctrl+Alt', 'Ctrl+A+B', 'Ctrl+Ctrl+A', 'Ctrl+CommandOrControl+A', 'Ctrl+Banana', 'Ctrl+F25', 'x'.repeat(80), 42, null, undefined]) {
       expect(normalizeAccelerator(bad), String(bad)).toBeNull()
     }
     expect(normalizeAccelerator('MediaPlayPause')).toBe('MediaPlayPause')
     expect(normalizeAccelerator('ctrl+f24')).toBe('Ctrl+F24')
+    expect(normalizeAccelerator('F5')).toBe('F5')
+    expect(normalizeAccelerator('f7')).toBe('F7')
   })
 
   it('plans registrations: skips empty, reports invalid and duplicated shortcuts', () => {

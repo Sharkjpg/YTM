@@ -44,8 +44,7 @@ describe('recording a key press', () => {
         const hasModifier = Object.entries(mods).some(([k, v]) => v && k !== 'shift')
         const isMedia = code.startsWith('Media')
         const isFunction = /^F\d+$/.test(code)
-        void isFunction
-        if (hasModifier || isMedia) expect(normalizeAccelerator(accel), accel).not.toBeNull()
+        if (hasModifier || isMedia || isFunction) expect(normalizeAccelerator(accel), accel).not.toBeNull()
         else if (!Object.values(mods).some(Boolean)) expect(normalizeAccelerator(accel), `${accel} must be refused as a global hotkey`).toBeNull()
       }
     }
@@ -55,6 +54,11 @@ describe('recording a key press', () => {
 describe('global vs in-app rules', () => {
   it('a global hotkey needs a modifier; an in-app shortcut may be a bare key', () => {
     expect(normalizeAccelerator('M')).toBeNull()
+    expect(normalizeAccelerator('f7')).toBe('F7')
+    expect(normalizeAccelerator('F8')).toBe('F8')
+    expect(normalizeAccelerator('F24')).toBe('F24')
+    expect(normalizeAccelerator('F25')).toBeNull()
+    expect(normalizeAccelerator('Shift+F7')).toBe('Shift+F7')
     expect(normalizeAccelerator('Shift+M')).toBe('Shift+M')
     expect(normalizeAppAccelerator('m')).toBe('M')
     expect(normalizeAppAccelerator('space')).toBe('Space')

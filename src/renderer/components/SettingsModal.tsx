@@ -3,6 +3,7 @@ import { PANELS, SETTINGS_TABS, normalizeQuery, pluginsForTab, resolveTabRequest
 import type { SettingsTabId } from '../../shared/settings-schema'
 import type { GeneralSettings, PluginInfo, SettingField, SettingValue } from '../../shared/types'
 import { usePlugins, useUpdateStatus } from '../hooks/useYtmd'
+import { AddonsTab } from './AddonsTab'
 import { AppearanceTab } from './AppearanceTab'
 import { Btn, Section, Switch } from './controls'
 import { CloseIcon } from './icons'
@@ -628,6 +629,8 @@ function renderPanel(id: string, signInRequest: number): React.ReactNode {
   switch (id) {
     case 'theme':
       return <AppearanceTab />
+    case 'addons':
+      return <AddonsTab />
     case 'shortcuts':
       return <ShortcutsTab />
     case 'startup':

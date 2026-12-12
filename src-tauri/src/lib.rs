@@ -41,7 +41,11 @@ pub fn run() {
                 let _ = w.set_focus();
             }
         }))
-        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(plugins::hotkeys::on_shortcut)
+                .build(),
+        )
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
         .setup(|app| {
@@ -70,8 +74,10 @@ pub fn run() {
                 settings: settings.clone(),
                 sd_state: sd_state.clone(),
                 sleep_timer,
+                hotkeys: Arc::new(plugins::hotkeys::HotkeyState::default()),
             };
             app.manage(ctx);
+            plugins::hotkeys::apply(app.handle());
 
             windows::create_main_window(
                 app.handle(),

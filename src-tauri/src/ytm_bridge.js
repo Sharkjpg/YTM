@@ -507,6 +507,66 @@
     }
   };
 
+  // ---- Player-bar add-on buttons (which ones show is decided in Rust: plugins/player_bar.rs)
+  const BAR_BUTTONS = {
+    lyrics: ['Lyrics', 'M4 4h16v2H4V4zm0 4h10v2H4V8zm0 4h16v2H4v-2zm0 4h10v2H4v-2zm14-1.5V9l4 3-4 2.5z'],
+    equalizer: ['Equalizer & sound', 'M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z'],
+    sleepTimer: ['Sleep timer', 'M12.3 3a9 9 0 1 0 8.7 11.4A7 7 0 0 1 12.3 3z'],
+    miniPlayer: ['Mini player', 'M19 7H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2zm0 10H5V9h14v8zm-6-3h5v-3h-5v3z']
+  };
+  let barButtons = [];
+  const barGroup = document.createElement('div');
+  barGroup.className = 'ytmd-bar-actions';
+  const renderBar = () => {
+    barGroup.textContent = '';
+    for (const key of barButtons) {
+      const def = BAR_BUTTONS[key];
+      if (!def) continue;
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'ytmd-bar-btn';
+      b.title = def[0];
+      b.setAttribute('aria-label', def[0]);
+      const ns = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(ns, 'svg');
+      svg.setAttribute('viewBox', '0 0 24 24');
+      svg.setAttribute('width', '20');
+      svg.setAttribute('height', '20');
+      svg.setAttribute('aria-hidden', 'true');
+      const path = document.createElementNS(ns, 'path');
+      path.setAttribute('d', def[1]);
+      path.setAttribute('fill', 'currentColor');
+      svg.appendChild(path);
+      b.appendChild(svg);
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        post('action', key);
+      });
+      barGroup.appendChild(b);
+    }
+  };
+  const mountBar = () => {
+    try {
+      const host = document.querySelector('ytmusic-player-bar .right-controls-buttons');
+      if (barButtons.length && host && barGroup.parentNode !== host) host.insertBefore(barGroup, host.firstChild);
+      if (!barButtons.length && barGroup.isConnected) barGroup.remove();
+    } catch (_) {}
+  };
+  window.__ytmdSetBar = (cfg) => {
+    barButtons = cfg && Array.isArray(cfg.buttons) ? cfg.buttons.filter((k) => BAR_BUTTONS[k]) : [];
+    window.__ytmdApplyCss(
+      'player-bar-buttons',
+      barButtons.length
+        ? '.ytmd-bar-actions{display:inline-flex;align-items:center;gap:2px;margin-right:6px}' +
+            '.ytmd-bar-btn{display:grid;place-items:center;width:36px;height:36px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--ytmusic-text-secondary,#aaa);cursor:pointer}' +
+            '.ytmd-bar-btn:hover{color:var(--ytmusic-text-primary,#fff);background:rgba(255,255,255,.1)}'
+        : ''
+    );
+    renderBar();
+    mountBar();
+  };
+  setInterval(mountBar, 1500);
+
   // Dismiss "Video paused. Continue watching?" idle prompts
   setInterval(() => {
     const dlg = document.querySelector('ytmusic-you-there-renderer button, tp-yt-paper-dialog #confirm-button');
