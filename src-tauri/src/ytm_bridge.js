@@ -467,11 +467,68 @@
     rock: [4, 3, 1, -1, -1, 1, 3, 4, 4, 3]
   };
   let audioCtx = null;
+  let audioVideo = null;
   let eqFilters = [];
   let analyser = null;
+  let unvolume = null;
+  let trackGain = null;
+  let comp = null;
+  let outVolume = null;
+  let trackGainDb = 0;
   let vizTimer = null;
   let vizDemand = false;
-  let audioConfig = { eqEnabled: false, eqPreset: 'flat', speed: 1.0, vizEnabled: false };
+  let audioConfig = { eqEnabled: false, eqPreset: 'flat', speed: 1.0, vizEnabled: false, normalize: false };
+
+  // YouTube applies its volume slider to the <video>, i.e. BEFORE this graph. `unvolume` cancels it on the way in and
+  // `outVolume` re-applies it after all dynamics, so the normalizer never compresses the slider away (keep in sync with
+  // src/plugins/audio-graph/inject.ts, where this was measured).
+  const applyVolume = () => {
+    if (!audioCtx || !unvolume || !outVolume || !audioVideo) return;
+    const vol = audioVideo.muted ? 0 : Math.min(1, Math.max(0, Number(audioVideo.volume) || 0));
+    const t = audioCtx.currentTime;
+    const audible = vol > 0.0005;
+    unvolume.gain.cancelScheduledValues(t);
+    outVolume.gain.cancelScheduledValues(t);
+    unvolume.gain.setValueAtTime(audible ? 1 / vol : 1, t);
+    outVolume.gain.setValueAtTime(audible ? vol : 0, t);
+  };
+  document.addEventListener('volumechange', (e) => { if (e.target === audioVideo) applyVolume(); }, true);
+
+  // Per-track loudness normalization from YouTube's own loudness data (target -11 LKFS, -15..+6 dB), plus a gentle
+  // compressor for loud passages. No make-up gain: it would re-level everything and undo the per-track gain.
+  const TARGET_LKFS = -11;
+  const readTrackLoudness = () => {
+    try {
+      const p = document.getElementById('movie_player');
+      const r = p && typeof p.getPlayerResponse === 'function' ? p.getPlayerResponse() : null;
+      const ac = r && r.playerConfig && r.playerConfig.audioConfig;
+      if (!ac) return null;
+      if (ac.trackAbsoluteLoudnessLkfs !== undefined && Number.isFinite(Number(ac.trackAbsoluteLoudnessLkfs))) return Number(ac.trackAbsoluteLoudnessLkfs);
+      if (ac.loudnessDb === undefined || !Number.isFinite(Number(ac.loudnessDb))) return null;
+      const ref = ac.loudnessTargetLkfs !== undefined && Number.isFinite(Number(ac.loudnessTargetLkfs)) ? Number(ac.loudnessTargetLkfs) : -7;
+      return Number(ac.loudnessDb) + ref;
+    } catch (_) {
+      return null;
+    }
+  };
+  const applyDynamics = () => {
+    const on = !!audioConfig.normalize;
+    const lkfs = on ? readTrackLoudness() : null;
+    trackGainDb = lkfs === null ? 0 : Math.min(6, Math.max(-15, TARGET_LKFS - lkfs));
+    if (!audioCtx || !trackGain || !comp) return;
+    try {
+      const t = audioCtx.currentTime;
+      trackGain.gain.setTargetAtTime(Math.pow(10, trackGainDb / 20), t, 0.05);
+      comp.threshold.setTargetAtTime(on ? -16 : 0, t, 0.05);
+      comp.knee.setTargetAtTime(on ? 10 : 0, t, 0.05);
+      comp.ratio.setTargetAtTime(on ? 2.5 : 1, t, 0.05);
+      comp.attack.setTargetAtTime(on ? 0.01 : 0.003, t, 0.05);
+      comp.release.setTargetAtTime(on ? 0.3 : 0.25, t, 0.05);
+    } catch (_) {}
+  };
+  for (const name of ['loadedmetadata', 'durationchange', 'playing']) {
+    document.addEventListener(name, (e) => { if (e.target instanceof HTMLVideoElement && audioConfig.normalize) applyDynamics(); }, true);
+  }
 
   const ensureAudioGraph = () => {
     const v = getVideo();
@@ -479,14 +536,17 @@
     if (audioConfig.speed && v.playbackRate !== audioConfig.speed) {
       v.playbackRate = audioConfig.speed;
     }
-    if (!audioConfig.eqEnabled && !(vizDemand && audioConfig.vizEnabled)) return;
+    if (!audioConfig.eqEnabled && !audioConfig.normalize && !(vizDemand && audioConfig.vizEnabled)) return;
     if (!audioCtx) {
       try {
         const AC = window.AudioContext || window.webkitAudioContext;
         if (!AC) return;
         audioCtx = new AC();
         const src = audioCtx.createMediaElementSource(v);
-        let prev = src;
+        audioVideo = v;
+        unvolume = audioCtx.createGain();
+        src.connect(unvolume);
+        let prev = unvolume;
         eqFilters = EQ_FREQS.map((freq) => {
           const f = audioCtx.createBiquadFilter();
           f.type = 'peaking';
@@ -497,10 +557,23 @@
           prev = f;
           return f;
         });
+        trackGain = audioCtx.createGain();
+        comp = audioCtx.createDynamicsCompressor();
+        const limiter = audioCtx.createDynamicsCompressor();
+        limiter.threshold.value = -1;
+        limiter.knee.value = 0;
+        limiter.ratio.value = 20;
+        limiter.attack.value = 0.003;
+        limiter.release.value = 0.1;
+        outVolume = audioCtx.createGain();
         analyser = audioCtx.createAnalyser();
         analyser.fftSize = 128;
-        prev.connect(analyser);
+        for (const n of [trackGain, comp, limiter, outVolume, analyser]) {
+          prev.connect(n);
+          prev = n;
+        }
         analyser.connect(audioCtx.destination);
+        applyVolume();
       } catch (_) {}
     }
     if (audioCtx && audioCtx.state === 'suspended') {
@@ -510,6 +583,7 @@
     eqFilters.forEach((f, i) => {
       f.gain.value = gains[i] || 0;
     });
+    applyDynamics();
   };
 
   const syncVizLoop = () => {
@@ -534,10 +608,13 @@
     syncVizLoop();
   };
 
+  window.__ytmdAudioStatus = () => ({ hooked: !!audioCtx, normalize: !!audioConfig.normalize, trackGainDb, state: audioCtx ? audioCtx.state : 'none' });
+
   window.__ytmdSetAudio = (cfg) => {
     if (cfg && typeof cfg === 'object') {
       audioConfig = { ...audioConfig, ...cfg };
       ensureAudioGraph();
+      applyDynamics(); // also when nothing needs the graph any more: turning normalization off must reset it
       syncVizLoop();
     }
   };

@@ -256,13 +256,20 @@ pub fn apply_ytm_styles(app: &AppHandle, settings: &SettingsStore) {
     } else {
         1.0
     };
+    // "Volume normalization" (sound plugin): per-track loudness normalization in ytm_bridge.js.
+    let normalize = snd_enabled
+        && matches!(
+            snd.settings.as_ref().and_then(|m| m.get("normalize")),
+            Some(SettingValue::Bool(true))
+        );
     let viz_enabled = settings.get_plugin("visualizer").enabled.unwrap_or(false);
     let ag_js = format!(
-        "window.__ytmdSetAudio && window.__ytmdSetAudio({{ eqEnabled: {}, eqPreset: {}, speed: {}, vizEnabled: {} }});",
+        "window.__ytmdSetAudio && window.__ytmdSetAudio({{ eqEnabled: {}, eqPreset: {}, speed: {}, vizEnabled: {}, normalize: {} }});",
         eq_enabled,
         serde_json::to_string(eq_preset).unwrap_or_else(|_| "\"flat\"".to_string()),
         speed,
-        viz_enabled
+        viz_enabled,
+        normalize
     );
     let _ = wv.eval(&ag_js);
 }

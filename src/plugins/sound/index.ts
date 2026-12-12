@@ -22,7 +22,7 @@ export const soundPlugin: PluginDefinition = {
       type: 'boolean',
       key: 'normalize',
       label: 'Loudness normalizer',
-      description: 'Compresses the dynamic range so quiet and loud songs sit at a similar level.'
+      description: "Plays every song at the same loudness (from YouTube's own loudness data for each track) and gently evens out loud and quiet passages. Your volume slider is unaffected."
     },
     {
       type: 'range',

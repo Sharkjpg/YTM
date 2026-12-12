@@ -7,11 +7,15 @@ const bridge = readFileSync('src-tauri/src/ytm_bridge.js', 'utf8')
 test('visualizer requires demand and reuses its frequency buffer', () => {
   vi.useFakeTimers()
   const buffers: Uint8Array[] = []
-  const node = { connect() {}, gain: {}, frequency: {}, Q: {} }
+  const param = () => ({ value: 0, setTargetAtTime() {}, setValueAtTime() {}, cancelScheduledValues() {} })
+  const node = { connect() {}, gain: param(), frequency: {}, Q: {}, threshold: param(), knee: param(), ratio: param(), attack: param(), release: param() }
   class Audio {
     destination = node
+    currentTime = 0
     createMediaElementSource() { return node }
     createBiquadFilter() { return node }
+    createGain() { return node }
+    createDynamicsCompressor() { return node }
     createAnalyser() {
       return { ...node, frequencyBinCount: 64, getByteFrequencyData: (b: Uint8Array) => buffers.push(b) }
     }
