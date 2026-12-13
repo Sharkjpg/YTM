@@ -21,8 +21,11 @@
 
   const post = (kind, payload) => {
     try {
+      const body = JSON.stringify({ kind, payload });
       if (window.chrome && window.chrome.webview) {
-        window.chrome.webview.postMessage(JSON.stringify({ kind, payload }));
+        window.chrome.webview.postMessage(body); // Windows (WebView2)
+      } else if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ytmd) {
+        window.webkit.messageHandlers.ytmd.postMessage(body); // Linux (WebKitGTK)
       }
     } catch (_) {}
   };

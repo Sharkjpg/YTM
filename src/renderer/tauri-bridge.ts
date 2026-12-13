@@ -149,4 +149,40 @@ export function installTauriBridge(): void {
   }
 
   w.ytmd = api
+
+  // WebView2 (Windows) moves the window for `-webkit-app-region: drag` areas by itself. WebKitGTK (Linux) ignores that
+  // CSS, so there a press on a drag area that then moves a few pixels starts the window move from here. A plain click or
+  // double-click never hands the pointer to the window manager, so the title bar's double-click (maximize) still works.
+  if (!/Windows/.test(navigator.userAgent)) {
+    let press: { x: number; y: number } | null = null
+    window.addEventListener(
+      'mousedown',
+      (e) => {
+        const target = e.target
+        press =
+          e.button === 0 &&
+          target instanceof Element &&
+          target.closest('.drag') &&
+          !target.closest('.no-drag, button, a, input, select, textarea, [role="slider"]')
+            ? { x: e.screenX, y: e.screenY }
+            : null
+      },
+      true
+    )
+    window.addEventListener(
+      'mousemove',
+      (e) => {
+        if (!press) return
+        if (!(e.buttons & 1)) {
+          press = null
+          return
+        }
+        if (Math.abs(e.screenX - press.x) + Math.abs(e.screenY - press.y) < 4) return
+        press = null
+        void invoke('win_start_drag')
+      },
+      true
+    )
+    window.addEventListener('mouseup', () => (press = null), true)
+  }
 }
