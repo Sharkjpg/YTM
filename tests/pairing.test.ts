@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PlayerStateStore } from '../src/main/providers/player-store'
 import { YouTubeMusicProvider } from '../src/main/providers/youtube-music/adapter'
-import { ARM_TTL_MS, PENDING_TTL_MS, PairingManager, cleanClientName } from '../src/plugins/stream-deck-api/pairing'
+import { ANSWERED_TTL_MS, ARM_TTL_MS, PENDING_TTL_MS, PairingManager, cleanClientName } from '../src/plugins/stream-deck-api/pairing'
 import { ALLOWED_COMMANDS, ApiServer, isPublicRoute } from '../src/plugins/stream-deck-api/server'
 import { YtmClient } from '../stream-deck-plugin/src/client'
 import { PairingController } from '../stream-deck-plugin/src/pairing'
@@ -87,6 +87,25 @@ describe('PairingManager (the user must approve; the token is handed out once, t
     prompts[0].answer(true)
     await flush()
     expect(m.status(r.id, r.pollKey)).toBeNull()
+  })
+
+  it('an approved request that is never collected is dropped with its token', async () => {
+    const { m, prompts, advance } = manager()
+    const r = m.request('x')
+    if (!r.ok || !r.tokenRequired) throw new Error('unexpected')
+    advance(PENDING_TTL_MS - 1_000) // answered just before the prompt would have timed out ...
+    prompts[0].answer(true)
+    await flush()
+    advance(30_000) // ... the poller still gets its own window
+    expect(m.status(r.id, r.pollKey)).toEqual({ state: 'approved', token: TOKEN })
+
+    const r2 = m.request('y')
+    if (!r2.ok || !r2.tokenRequired) throw new Error('unexpected')
+    prompts[1].answer(true)
+    await flush()
+    advance(ANSWERED_TTL_MS + 1) // nobody came for it
+    expect(m.status(r2.id, r2.pollKey)).toBeNull()
+    expect((m as unknown as { pending: unknown }).pending).toBeNull()
   })
 
   it('rate limits request floods', () => {
