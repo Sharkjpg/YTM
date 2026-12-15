@@ -259,6 +259,30 @@ describe('audio graph: the volume slider survives the loudness normalizer', () =
   })
 })
 
+describe('audio graph: nothing processes the sound once every feature is off', () => {
+  it('routes the source straight to the output when off, and back through the chain when switched on again', () => {
+    setVolume(0.4)
+    w['__ytmdAudio'].setDynamics({ normalize: true })
+    const ctx = lastCtx!
+    expect(chain(ctx).filter((n) => n.kind === 'compressor')).toHaveLength(2)
+    expect(afterLimiter()).toBeCloseTo(0.4, 6)
+
+    w['__ytmdAudio'].setDynamics({ normalize: false })
+    expect(chain(ctx).map((n) => n.kind)).toEqual(['source', 'destination']) // the element volume alone sets the level
+    setVolume(0.7) // the slider still works while bypassed (and is ready for the chain)
+
+    w['__ytmdAudio'].setEq({ enabled: true, gains: [3], bassBoost: 0, boost: 100 })
+    const c = chain(ctx)
+    expect(c[0].kind).toBe('source')
+    expect(c.at(-1)!.kind).toBe('destination')
+    expect(c.filter((n) => n.kind === 'biquad')).toHaveLength(11)
+    expect(ctx.destination.out).toEqual([])
+    expect(intoCompressor()).toBeCloseTo(1, 6) // the slider is still cancelled on the way in ...
+    expect(afterLimiter()).toBeCloseTo(0.7, 6) // ... and re-applied at the end
+    expect(lastCtx).toBe(ctx) // no second context / source
+  })
+})
+
 describe('Rust build (ytm_bridge.js): same volume order, and the normalization switch is wired', () => {
   const source = readFileSync(join(__dirname, '..', 'src-tauri', 'src', 'ytm_bridge.js'), 'utf8')
   beforeEach(() => {

@@ -145,7 +145,10 @@ export const soundPlugin: PluginDefinition = {
       deviceCommands?.()
       const wc = windows.ytmContents()
       if (wc && !wc.isDestroyed()) {
-        execInPage(wc, 'window.__ytmdAudio && (window.__ytmdAudio.setDynamics({ normalize: false, fadeSeconds: 0 }), window.__ytmdAudio.setPlayback({ rate: 1, active: false }));')
+        execInPage(
+          wc,
+          "window.__ytmdAudio && (window.__ytmdAudio.setDynamics({ normalize: false, fadeSeconds: 0 }), window.__ytmdAudio.setPlayback({ rate: 1, active: false }), window.__ytmdAudio.setSink('', ''));"
+        )
       }
     }
   }

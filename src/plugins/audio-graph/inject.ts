@@ -12,8 +12,8 @@
  *
  * Self-contained (serialized with toString, runs in the page's main world). The graph is only
  * created while audio is PLAYING and some processing would actually change the sound (a non-flat equalizer, bass or
- * preamp, normalizer, fades); "disabling" afterwards bypasses processing (an element source can't be
- * detached again). Once built, the context is suspended a few seconds after pause and resumed on play, so a paused
+ * preamp, normalizer, fades); "disabling" afterwards routes the source straight to the destination (an element source
+ * can't be detached again), so the filters and compressors stop running until a feature is switched back on. Once built, the context is suspended a few seconds after pause and resumed on play, so a paused
  * player keeps no audio thread running.
  */
 export function audioGraphBridge(): void {
@@ -47,6 +47,8 @@ export function audioGraphBridge(): void {
   let volume: GainNode | null = null
   let trackGain: GainNode | null = null
   let trackGainDb = 0
+  let bypassed = false // source -> destination directly: nothing would change the sound, so nothing processes it
+  let appliedSink = '' // the device id last handed to setSinkId (lets a play event notice a reset without enumerating)
   const sources: WeakMap<HTMLVideoElement, MediaElementAudioSourceNode> = new WeakMap()
 
   // ----------------------------------------------------------- output device
@@ -66,6 +68,7 @@ export function audioGraphBridge(): void {
         const outs = list.filter((d) => d.kind === 'audiooutput')
         const hit = outs.find((d) => d.deviceId === sinkId) || (sinkLabel ? outs.find((d) => d.label === sinkLabel) : undefined)
         const apply = (id: string): void => {
+          appliedSink = id
           if (video && video.setSinkId && video.sinkId !== id) void video.setSinkId(id).catch(() => undefined)
           const c = ctx as any
           if (c && c.setSinkId && c.sinkId !== id) void c.setSinkId(id).catch(() => undefined)
@@ -140,6 +143,7 @@ export function audioGraphBridge(): void {
       }
       tail.connect(ctx.destination)
       nodes = [unvolume, bass, ...bands, pre, trackGain, comp, makeup, fade, limiter, volume]
+      bypassed = false
       hooked = video
       applyVolume()
       routeOutput()
@@ -262,12 +266,34 @@ export function audioGraphBridge(): void {
   const eqActive = (): boolean => eq.enabled && (eq.bassBoost !== 0 || eq.boost !== 100 || eq.gains.some((g) => g !== 0))
   const wanted = (): boolean => eqActive() || dyn.normalize || dyn.fadeSeconds > 0
 
+  /**
+   * Takes the processing chain out of (or back into) the path. The element volume then applies on its own (YouTube puts
+   * it on the element), exactly as the unvolume/volume pair reproduces it inside the chain, so the level is unchanged.
+   */
+  const setBypass = (on: boolean): void => {
+    if (!ctx || !source || !unvolume || !volume || on === bypassed) return
+    try {
+      source.disconnect()
+      volume.disconnect()
+      if (on) source.connect(ctx.destination)
+      else {
+        source.connect(unvolume)
+        volume.connect(ctx.destination)
+        applyVolume()
+      }
+      bypassed = on
+    } catch (err) {
+      console.warn('[ytmd-audio] could not reroute the audio graph', err)
+    }
+  }
+
   const ensure = (): void => {
-    if (!wanted()) return
+    if (!wanted()) return setBypass(true)
     const video = document.querySelector('video') as HTMLVideoElement | null
     if (!video) return
     // Never build while paused: the graph is created by the first `play` that needs it (see onPlay below).
     if (video !== hooked && (video.paused || !build(video))) return
+    setBypass(false)
     applyEq()
     applyDyn()
   }
@@ -283,6 +309,12 @@ export function audioGraphBridge(): void {
     if (ctx && ctx.state === 'suspended' && hooked) void ctx.resume()
     applyPlay()
     syncTimers()
+    // A chosen output device that the player lost (a new element, a reset) is re-applied; devicechange covers plugging.
+    if (sinkId || sinkLabel) {
+      const v = document.querySelector('video') as any
+      const c = ctx as any
+      if ((v && v.setSinkId && v.sinkId !== appliedSink) || (c && c.setSinkId && c.sinkId !== appliedSink)) routeOutput()
+    }
   }
   const onPause = (): void => {
     syncTimers()
@@ -299,8 +331,8 @@ export function audioGraphBridge(): void {
   /**
    * Four permanent intervals used to run for everybody (120 ms fade, 700 ms speed, 2 s graph check, 5 s device check),
    * even with every feature off. Now each one exists only while it has work: fades while "smooth transitions" is on,
-   * speed while a non-1x speed is set, the graph check while the equalizer / normalizer / fades want a
-   * graph, the device check while an output device was chosen.
+   * speed while a non-1x speed is set. The graph check became play events, and the device check is the `devicechange`
+   * listener (only while an output device was chosen) plus a cheap sinkId comparison on play.
    */
   const timers: Record<string, any> = {}
   const run = (name: string, on: boolean, fn: () => void, ms: number): void => {
@@ -317,7 +349,6 @@ export function audioGraphBridge(): void {
     run('fade', playing && dyn.fadeSeconds > 0, fadeTick, 120)
     run('play', playing && play.active, applyPlay, 700)
     const chosen = !!(sinkId || sinkLabel)
-    run('sink', playing && chosen, routeOutput, 5000)
     if (chosen && !watchingDevices) {
       watchingDevices = true
       try {
@@ -358,8 +389,18 @@ export function audioGraphBridge(): void {
       syncTimers()
     },
     setSink(id: string, label: string): void {
+      const had = !!(sinkId || sinkLabel)
       sinkId = String(id || '')
       sinkLabel = String(label || '')
+      if (had && !sinkId && !sinkLabel) {
+        // No device chosen any more: hand the output back to the system default.
+        fellBack = false
+        appliedSink = ''
+        const v = document.querySelector('video') as any
+        const c = ctx as any
+        if (v && v.setSinkId && v.sinkId) void v.setSinkId('').catch(() => undefined)
+        if (c && c.setSinkId && c.sinkId) void c.setSinkId('').catch(() => undefined)
+      }
       routeOutput()
       syncTimers()
     },

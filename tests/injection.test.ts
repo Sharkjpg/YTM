@@ -311,6 +311,27 @@ describe('audio output: remembered device, graceful fallback', () => {
     expect(events).toEqual(['sink-fallback', 'sink-fallback'])
   })
 
+  it('hands the output back to the system default when the device choice is cleared (Sound add-on turned off)', async () => {
+    audio().setSink('dac1', 'USB DAC')
+    await flush()
+    audio().setSink('', '')
+    await flush()
+    expect(sunk).toEqual(['dac1', ''])
+  })
+
+  it('re-checks the device by events, not by a 5 s poll', async () => {
+    const video = document.querySelector('video')!
+    Object.defineProperty(video, 'paused', { configurable: true, get: () => false })
+    audio().setSink('dac1', 'USB DAC')
+    video.dispatchEvent(new Event('play'))
+    await flush()
+    expect(vi.getTimerCount()).toBe(0)
+    ;(video as unknown as { sinkId: string }).sinkId = '' // the player lost the device (e.g. a new media element)
+    video.dispatchEvent(new Event('play'))
+    await flush()
+    expect(sunk).toEqual(['dac1', 'dac1'])
+  })
+
   it('does nothing when no device was ever chosen, and never reports a fallback while the list is empty', async () => {
     audio().setSink('', '')
     await flush()
