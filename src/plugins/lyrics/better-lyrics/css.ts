@@ -51,12 +51,12 @@ export const BETTER_LYRICS_CSS = /* css */ `
 #ytmd-bl .bl-title { font-size: clamp(20px, 1.8vw, 30px); font-weight: 800; line-height: 1.15; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #ytmd-bl .bl-artist { margin-top: 4px; font-size: clamp(14px, 1.2vw, 20px); color: rgba(255,255,255,.65); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #ytmd-bl .bl-mesh {
-  display: none; position: absolute; inset: -20%; animation-play-state: paused; /* radial gradients are already soft: no blur filter */
+  display: none; position: absolute; inset: -20%; /* radial gradients are already soft: no blur filter */
   background:
     radial-gradient(40% 40% at 20% 30%, var(--ytm-glow, rgba(255,80,120,.35)), transparent 70%),
     radial-gradient(35% 45% at 82% 18%, color-mix(in srgb, var(--ytm-accent, #ff3d5a) 40%, transparent), transparent 70%),
     radial-gradient(45% 40% at 60% 92%, rgba(80,120,255,.25), transparent 70%);
-  animation: bl-mesh 26s ease-in-out infinite alternate;
+  animation: bl-mesh 26s ease-in-out infinite alternate; animation-play-state: paused; /* after the shorthand, which resets it */
 }
 #ytmd-bl.theater .bl-mesh { display: block; }
 @keyframes bl-mesh {
