@@ -8,6 +8,7 @@ import { isSignInCookie } from '../session/auth-handoff'
 import { applyUserAgentToContents } from '../session/user-agent'
 import { openSignInWindow } from '../session/signin-window'
 import { PairConsent } from './pair-consent'
+import { CrashBudget, RetryBackoff } from './recovery'
 import { WindowStateFile, resolveWindowBounds } from './window-state'
 import type { DisplayArea, WindowState } from './window-state'
 import type { NavState, PairPrompt, PopoverKind } from '../../shared/types'
@@ -65,6 +66,11 @@ export class WindowManager {
   private lastNav: NavState = { canGoBack: false, canGoForward: false }
   private miniWindow: BrowserWindow | null = null
   private retryTimer: NodeJS.Timeout | null = null
+  /** The URL that failed to load while offline, and when it last failed (a focus retries early, but not in a burst). */
+  private retryUrl: string | null = null
+  private lastLoadFailAt = 0
+  private readonly retryBackoff = new RetryBackoff()
+  private readonly crashBudget = new CrashBudget()
   private htmlFullscreen = false
   private stateSavers: (() => void)[] = []
   private ownedRenderers = new Set<number>()
@@ -209,6 +215,10 @@ export class WindowManager {
       this.options.stateFile.set(name, { ...b, isMaximized: win.isMaximized() })
     }
     this.stateSavers.push(save)
+    // The mini-player is destroyed and recreated: drop its saver so the list does not keep every dead window.
+    win.once('closed', () => {
+      this.stateSavers = this.stateSavers.filter((s) => s !== save)
+    })
     win.on('resize', save)
     win.on('move', save)
     win.on('maximize', save)
@@ -278,6 +288,9 @@ export class WindowManager {
     win.once('ready-to-show', () => {
       if (!this.startHidden) win.show()
     })
+    // Offline: coming back to the window retries at once instead of waiting out the backoff.
+    win.on('show', () => this.retryOfflineNow())
+    win.on('focus', () => this.retryOfflineNow())
 
     win.on('close', (event) => {
       if (!this.quitting && this.closeToTray) {
@@ -322,6 +335,11 @@ export class WindowManager {
     // The page is a single-page app: history changes arrive as in-page navigations.
     wc.on('did-navigate', (_e, url) => {
       console.info(`[auth] main view navigated: ${urlForLog(url)}`)
+      if (!url.startsWith('data:')) {
+        // A real page loaded (did-navigate is not raised for a failed load): back online.
+        this.retryBackoff.reset()
+        this.retryUrl = null
+      }
       this.emitNav()
     })
     wc.on('did-navigate-in-page', (_e, _url, isMainFrame) => isMainFrame && this.emitNav())
@@ -331,7 +349,22 @@ export class WindowManager {
       if (!isMainFrame || code === -3 /* aborted */ || url.startsWith('data:')) return
       void wc.loadURL(OFFLINE_PAGE)
       if (this.retryTimer) clearTimeout(this.retryTimer)
-      this.retryTimer = setTimeout(() => void this.loadYtm(url), 5000)
+      this.retryUrl = url
+      this.lastLoadFailAt = Date.now()
+      this.retryTimer = setTimeout(() => void this.loadYtm(url), this.retryBackoff.next())
+    })
+
+    // A crashed (or killed, or out-of-memory) page would stay blank: load it again, with a capped number of tries.
+    wc.on('render-process-gone', (_e, details) => {
+      if (details.reason === 'clean-exit' || this.quitting) return
+      const delay = this.crashBudget.onCrash()
+      const current = wc.isDestroyed() ? '' : wc.getURL()
+      const url = current && !current.startsWith('data:') ? current : YTM_URL
+      console.error(`[ytm] page renderer gone (${details.reason}, exit ${details.exitCode}); ${delay === null ? 'crashed too often, not reloading' : `reloading in ${delay} ms`}`)
+      if (delay === null) return
+      setTimeout(() => {
+        if (!wc.isDestroyed() && !this.quitting) void this.loadYtm(url)
+      }, delay).unref()
     })
 
     wc.on('before-input-event', (event, input) => {
@@ -386,6 +419,13 @@ export class WindowManager {
 
   reloadYtm(): void {
     void this.loadYtm(YTM_URL)
+  }
+
+  /** While the offline page shows, retry now (the user came back to the window), at most once per 5 s. */
+  private retryOfflineNow(): void {
+    const url = this.retryUrl
+    if (!this.retryTimer || !url || Date.now() - this.lastLoadFailAt < 5000) return
+    void this.loadYtm(url)
   }
 
   /** After sign-out: load the music view again from the network, now without a session. */
