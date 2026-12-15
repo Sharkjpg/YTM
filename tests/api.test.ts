@@ -215,6 +215,29 @@ describe('WebSocket /ws', () => {
     expect(counts).toContain(1)
   })
 
+  it('drops a client that sends a frame over maxPayload without an uncaught error', async () => {
+    const uncaught: unknown[] = []
+    const onUncaught = (err: unknown) => uncaught.push(err)
+    process.on('uncaughtException', onUncaught)
+    try {
+      const port = await server.start()
+      const { ws } = await connect(`ws://127.0.0.1:${port}/ws`)
+      await waitFor(() => server.clientCount === 1)
+      const closed = new Promise<void>((resolve) => ws.once('close', () => resolve()))
+      ws.on('error', () => undefined)
+      ws.send('x'.repeat(64 * 1024))
+      await closed
+      await waitFor(() => server.clientCount === 0)
+      await new Promise((r) => setTimeout(r, 50))
+      expect(uncaught).toEqual([])
+      // The server keeps serving afterwards.
+      const again = await connect(`ws://127.0.0.1:${port}/ws`)
+      again.ws.close()
+    } finally {
+      process.off('uncaughtException', onUncaught)
+    }
+  })
+
   it('rejects browser origins and bad tokens on upgrade', async () => {
     await server.stop()
     server = make('tok')
