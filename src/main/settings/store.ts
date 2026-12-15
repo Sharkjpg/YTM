@@ -35,6 +35,12 @@ export class SettingsStore {
   private timer: NodeJS.Timeout | null = null
   private box: SecretBox | null = null
   private boxAvailable = false
+  /**
+   * Ciphertext that could not be decrypted this run (keychain locked or unavailable, other machine), per plugin id and key.
+   * Plugins see '' for it, but the file keeps the ciphertext until the user sets a new value, so a keychain that is only
+   * unavailable for one run does not erase the secret for good.
+   */
+  private readonly lockedSecrets = new Map<string, Map<string, string>>()
   private writing: Promise<void> = Promise.resolve()
 
   /**
@@ -50,7 +56,8 @@ export class SettingsStore {
 
   /**
    * Decrypts stored secrets into memory and re-saves legacy plain-text ones encrypted. Must be awaited once after
-   * `app.whenReady()` and before plugins start. If the OS cannot encrypt, secrets stay as they are (never dropped).
+   * `app.whenReady()` and before plugins start. If the OS cannot encrypt, secrets stay as they are (never dropped), and
+   * a value that cannot be decrypted reads as '' while its ciphertext stays on disk.
    */
   async unlockSecrets(box: SecretBox): Promise<void> {
     this.box = box
@@ -65,9 +72,11 @@ export class SettingsStore {
         if (isEncrypted(value)) {
           const plain = this.boxAvailable ? await decryptValue(box, value) : null
           if (plain === null) {
-            console.warn(`[settings] could not decrypt ${id}.${key}; it was cleared (re-enter it in Settings)`)
+            console.warn(`[settings] could not decrypt ${id}.${key}; it is kept encrypted on disk and unused this run (re-enter it in Settings to replace it)`)
+            let locked = this.lockedSecrets.get(id)
+            if (!locked) this.lockedSecrets.set(id, (locked = new Map()))
+            locked.set(key, value)
             settings[key] = ''
-            migrate = true
           } else settings[key] = plain
         } else if (this.boxAvailable) migrate = true // legacy plain text: encrypted by the next flush
       }
@@ -121,6 +130,11 @@ export class SettingsStore {
 
   setPlugin(id: string, patch: PluginSettingsRecord): void {
     const current = this.data.plugins[id] ?? {}
+    const locked = this.lockedSecrets.get(id)
+    if (locked && patch.settings) {
+      for (const key of Object.keys(patch.settings)) locked.delete(key) // a value set now replaces the undecryptable one
+      if (locked.size === 0) this.lockedSecrets.delete(id)
+    }
     this.data.plugins[id] = {
       enabled: patch.enabled ?? current.enabled,
       settings: { ...(current.settings ?? {}), ...(patch.settings ?? {}) }
@@ -128,12 +142,16 @@ export class SettingsStore {
     this.scheduleSave()
   }
 
-  /** The data as written to disk: every secret value is replaced by its encrypted form. */
+  /**
+   * The data as written to disk: every secret value is replaced by its encrypted form, and a value that could not be
+   * decrypted this run is written back as the ciphertext it was read as.
+   */
   private async serializable(): Promise<AppSettings> {
     const box = this.box
-    if (!box || !this.boxAvailable) {
+    const canEncrypt = !!box && this.boxAvailable
+    if (!canEncrypt) {
       if (box && Object.keys(this.secretKeys).length) console.warn('[settings] OS encryption unavailable: secrets are saved unencrypted')
-      return this.data
+      if (this.lockedSecrets.size === 0) return this.data
     }
     const plugins: AppSettings['plugins'] = {}
     for (const [id, record] of Object.entries(this.data.plugins)) {
@@ -142,10 +160,16 @@ export class SettingsStore {
         plugins[id] = record
         continue
       }
+      const locked = this.lockedSecrets.get(id)
       const settings = { ...record.settings }
       for (const key of keys) {
+        const kept = locked?.get(key)
+        if (kept !== undefined) {
+          settings[key] = kept
+          continue
+        }
         const value = settings[key]
-        if (typeof value === 'string' && value !== '' && !isEncrypted(value)) settings[key] = await encryptValue(box, value)
+        if (canEncrypt && typeof value === 'string' && value !== '' && !isEncrypted(value)) settings[key] = await encryptValue(box, value)
       }
       plugins[id] = { ...record, settings }
     }

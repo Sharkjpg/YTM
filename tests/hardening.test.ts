@@ -64,12 +64,44 @@ describe('secrets at rest', () => {
     expect(readFileSync(file, 'utf8')).not.toContain('LEGACY-TOKEN') // encrypted on disk
   })
 
-  it('clears (never crashes on) a value that cannot be decrypted', async () => {
+  it('hides (never crashes on) a value that cannot be decrypted, but keeps its ciphertext on disk', async () => {
     const file = tmpFile()
-    writeFileSync(file, JSON.stringify({ version: 1, general: {}, plugins: { scrobbler: { settings: { listenbrainzToken: ENC_PREFIX + 'not-from-this-machine' } } } }))
+    const cipher = ENC_PREFIX + 'not-from-this-machine'
+    writeFileSync(file, JSON.stringify({ version: 1, general: {}, plugins: { scrobbler: { settings: { listenbrainzToken: cipher, other: 1 } } } }))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     const store = new SettingsStore(file, SECRETS)
     await store.unlockSecrets(fakeCrypto())
     expect(store.getPlugin('scrobbler').settings?.listenbrainzToken).toBe('')
+    store.setPlugin('scrobbler', { settings: { other: 2 } }) // another setting changes: the secret is still kept
+    await store.flush()
+    expect(JSON.parse(readFileSync(file, 'utf8')).plugins.scrobbler.settings).toEqual({ listenbrainzToken: cipher, other: 2 })
+    store.setPlugin('scrobbler', { settings: { listenbrainzToken: 'NEW' } }) // a new value replaces it
+    await store.flush()
+    const after = readFileSync(file, 'utf8')
+    expect(after).not.toContain('not-from-this-machine')
+    expect(after).not.toContain('NEW')
+    const reread = new SettingsStore(file, SECRETS)
+    await reread.unlockSecrets(fakeCrypto())
+    expect(reread.getPlugin('scrobbler').settings?.listenbrainzToken).toBe('NEW')
+    warn.mockRestore()
+  })
+
+  it('keeps encrypted secrets intact when the keychain is unavailable for a run', async () => {
+    const file = tmpFile()
+    const first = new SettingsStore(file, SECRETS)
+    await first.unlockSecrets(fakeCrypto())
+    first.setPlugin('stream-deck-api', { settings: { token: 'TOP-SECRET' } })
+    await first.flush()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const locked = new SettingsStore(file, SECRETS)
+    await locked.unlockSecrets(fakeCrypto(false))
+    expect(locked.getPlugin('stream-deck-api').settings?.token).toBe('')
+    locked.setGeneral({ launchAtLogin: true })
+    await locked.flush()
+    warn.mockRestore()
+    const later = new SettingsStore(file, SECRETS)
+    await later.unlockSecrets(fakeCrypto())
+    expect(later.getPlugin('stream-deck-api').settings?.token).toBe('TOP-SECRET')
   })
 
   it('never loses a secret when OS encryption is unavailable', async () => {
