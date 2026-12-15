@@ -14,6 +14,7 @@ export const LATEST_RELEASE_API = `https://api.github.com/repos/${RELEASE_OWNER}
 /** Release asset names, as electron-builder.yml (`artifactName`) produces them. */
 export const SETUP_ASSET = (version: string): string => `YTM-Desktop-Setup-${version}.exe`
 const PORTABLE_ASSET = (version: string): string => `YTM-Desktop-Portable-${version}.exe`
+const APPIMAGE_ASSET = (version: string): string => `YTM-Desktop-${version}-linux-x86_64.AppImage`
 
 const VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,4}(?:-[0-9A-Za-z.]{1,24})?$/
 
@@ -43,10 +44,10 @@ export function isNewerVersion(candidate: string, current: string): boolean {
 }
 
 /** Direct download of one release asset; the releases page when the version is not a clean semver. */
-export function installerUrl(version: unknown, kind: 'setup' | 'portable'): string {
+export function installerUrl(version: unknown, kind: 'setup' | 'portable' | 'appimage'): string {
   const v = normalizeVersion(version)
   if (!v) return RELEASES_PAGE
-  const name = kind === 'portable' ? PORTABLE_ASSET(v) : SETUP_ASSET(v)
+  const name = kind === 'portable' ? PORTABLE_ASSET(v) : kind === 'appimage' ? APPIMAGE_ASSET(v) : SETUP_ASSET(v)
   return `https://github.com/${RELEASE_OWNER}/${RELEASE_REPO}/releases/download/v${v}/${name}`
 }
 

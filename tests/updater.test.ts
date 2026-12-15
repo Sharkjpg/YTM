@@ -41,6 +41,7 @@ describe('update helpers (pure)', () => {
   })
 
   it('builds the exact release asset URLs electron-builder names', () => {
+    expect(installerUrl('1.0.5', 'appimage')).toBe('https://github.com/Sharkjpg/YTM/releases/download/v1.0.5/YTM-Desktop-1.0.5-linux-x86_64.AppImage')
     expect(installerUrl('1.0.5', 'setup')).toBe('https://github.com/Sharkjpg/YTM/releases/download/v1.0.5/YTM-Desktop-Setup-1.0.5.exe')
     expect(installerUrl('v1.0.5', 'portable')).toBe('https://github.com/Sharkjpg/YTM/releases/download/v1.0.5/YTM-Desktop-Portable-1.0.5.exe')
     expect(releasePageUrl('1.0.5')).toBe('https://github.com/Sharkjpg/YTM/releases/tag/v1.0.5')
@@ -97,12 +98,12 @@ class FakeUpdater implements UpdaterLike {
   }
 }
 
-function setup(over: Partial<UpdateDeps> & { portable?: boolean; packaged?: boolean } = {}) {
+function setup(over: Partial<UpdateDeps> & { portable?: boolean; packaged?: boolean; linux?: 'appimage' | 'archive' } = {}) {
   const updater = new FakeUpdater()
   const opened: string[] = []
-  const { portable = false, packaged = true, ...rest } = over
+  const { portable = false, packaged = true, linux, ...rest } = over
   const mgr = new UpdateManager({
-    env: { version: '1.0.4', packaged, portable },
+    env: { version: '1.0.4', packaged, portable, linux },
     loadUpdater: async () => updater,
     fetchLatest: async () => null,
     openUrl: (url) => (opened.push(url), true),
@@ -265,5 +266,32 @@ describe('UpdateManager: portable build and dev runs', () => {
     expect((await mgr.check()).state).toBe('unsupported')
     expect(fetchLatest).not.toHaveBeenCalled()
     expect(loadUpdater).not.toHaveBeenCalled()
+  })
+})
+
+describe('UpdateManager: Linux builds', () => {
+  it('the tar.gz build never relies on electron-updater (which would report "up to date") and opens the release page', async () => {
+    const loadUpdater = vi.fn()
+    const t = setup({ linux: 'archive', loadUpdater, fetchLatest: async () => ({ version: '1.0.5', notes: 'Linux notes' }) })
+    const status = await t.mgr.check()
+    expect(loadUpdater).not.toHaveBeenCalled()
+    expect(status).toMatchObject({ state: 'available', version: '1.0.5', notes: 'Linux notes', canInstall: false })
+    expect(status.portable).toBeUndefined()
+    expect(status.message).not.toMatch(/exe/)
+    await t.mgr.download()
+    t.mgr.openInstaller()
+    expect(t.opened).toEqual(['https://github.com/Sharkjpg/YTM/releases/tag/v1.0.5', 'https://github.com/Sharkjpg/YTM/releases/tag/v1.0.5'])
+  })
+
+  it('the tar.gz build reports "up to date" only from the latest release document', async () => {
+    expect((await setup({ linux: 'archive', fetchLatest: async () => ({ version: '1.0.4', notes: '' }) }).mgr.check()).state).toBe('none')
+  })
+
+  it('the AppImage updates in place, and its browser fallback is the AppImage, never the Windows installer', async () => {
+    const t = setup({ linux: 'appimage' })
+    t.updater.checkImpl = async () => t.updater.emit('update-available', { version: '1.0.5' })
+    expect(await t.mgr.check()).toMatchObject({ state: 'available', canInstall: true })
+    t.mgr.openInstaller()
+    expect(t.opened).toEqual(['https://github.com/Sharkjpg/YTM/releases/download/v1.0.5/YTM-Desktop-1.0.5-linux-x86_64.AppImage'])
   })
 })

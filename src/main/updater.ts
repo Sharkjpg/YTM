@@ -35,6 +35,11 @@ export interface UpdateEnv {
   packaged: boolean
   /** The portable exe: it has no installer to replace, so updates are a browser download. */
   portable: boolean
+  /**
+   * Linux only: 'appimage' when running from the AppImage (electron-updater replaces it), 'archive' for the tar.gz build,
+   * which electron-updater cannot update (it would silently report "up to date"), so it is handled like the portable exe.
+   */
+  linux?: 'appimage' | 'archive'
 }
 
 export interface UpdateDeps {
@@ -67,7 +72,12 @@ async function defaultFetchLatest(): Promise<LatestRelease | null> {
 
 function defaults(): UpdateDeps {
   return {
-    env: { version: app.getVersion(), packaged: app.isPackaged, portable: !!process.env['PORTABLE_EXECUTABLE_FILE'] },
+    env: {
+      version: app.getVersion(),
+      packaged: app.isPackaged,
+      portable: !!process.env['PORTABLE_EXECUTABLE_FILE'],
+      linux: process.platform === 'linux' ? (process.env['APPIMAGE'] ? 'appimage' : 'archive') : undefined
+    },
     loadUpdater: defaultLoadUpdater,
     fetchLatest: defaultFetchLatest,
     openUrl: openExternalSafe,
@@ -86,7 +96,7 @@ const errText = (err: unknown): string => (err instanceof Error ? err.message : 
  *    fail; if Windows, an antivirus or the hash check still refuses the update, the status switches to `fallback` and the
  *    UI offers the installer as a normal browser download instead.
  *  - Portable build: cannot replace itself. It compares against the GitHub "latest release" document and offers the new
- *    portable exe as a browser download.
+ *    portable exe as a browser download. The Linux tar.gz build is the same, except that it opens the release page.
  *  - Dev run: unsupported.
  *
  * Every failure (offline, no release yet, rate limit) degrades to a status message; nothing here throws to its callers.
@@ -105,6 +115,21 @@ export class UpdateManager {
 
   get supported(): boolean {
     return this.deps.env.packaged
+  }
+
+  /** Builds that cannot replace themselves: they compare with the latest release and update through the browser. */
+  private get manual(): boolean {
+    const { env } = this.deps
+    return env.portable || env.linux === 'archive'
+  }
+
+  /** Where the browser download points for a known version (the asset this build can run, or the release page). */
+  private downloadUrl(version: string): string {
+    const { env } = this.deps
+    if (env.portable) return installerUrl(version, 'portable')
+    if (env.linux === 'archive') return releasePageUrl(version)
+    if (env.linux === 'appimage') return installerUrl(version, 'appimage')
+    return installerUrl(version, 'setup')
   }
 
   getStatus(): UpdateStatus {
@@ -130,7 +155,11 @@ export class UpdateManager {
       notes,
       canInstall,
       checkedAt: this.deps.now(),
-      message: canInstall ? `Version ${version} is available.` : `Version ${version} is available. This portable build cannot update itself: download the new portable exe.`
+      message: canInstall
+        ? `Version ${version} is available.`
+        : this.deps.env.portable
+          ? `Version ${version} is available. This portable build cannot update itself: download the new portable exe.`
+          : `Version ${version} is available. This build cannot update itself: download it from the release page.`
     })
   }
 
@@ -192,7 +221,7 @@ export class UpdateManager {
     this.busy = true
     try {
       this.set({ state: 'checking', message: 'Checking GitHub Releases…' })
-      if (env.portable) {
+      if (this.manual) {
         const latest = await this.deps.fetchLatest()
         if (latest && isNewerVersion(latest.version, env.version)) this.found(latest.version, latest.notes, false)
         else this.set({ state: 'none', checkedAt: this.deps.now(), message: `You're up to date (v${env.version}).` })
@@ -210,12 +239,11 @@ export class UpdateManager {
     return this.status
   }
 
-  /** "Download & install": installed builds download in the app; the portable build opens the new exe in the browser. */
+  /** "Download & install": installed builds download in the app; the portable (and Linux tar.gz) build opens the browser. */
   async download(): Promise<UpdateStatus> {
-    const { env } = this.deps
     if (this.status.state !== 'available' || !this.status.version) return this.status
-    if (env.portable) {
-      this.deps.openUrl(installerUrl(this.status.version, 'portable'))
+    if (this.manual) {
+      this.deps.openUrl(this.downloadUrl(this.status.version))
       return this.status
     }
     const found = { version: this.status.version, notes: this.status.notes }
@@ -243,12 +271,13 @@ export class UpdateManager {
   }
 
   /**
-   * The browser fallback: the newest Setup (or Portable) asset. It is always available, whatever the state, so an older
-   * install whose updater is blocked by Windows, an antivirus or a proxy can still get the new version in two clicks.
+   * The browser fallback: the newest Setup (or Portable, or AppImage) asset; the release page for the Linux tar.gz build.
+   * It is always available, whatever the state, so an older install whose updater is blocked by Windows, an antivirus or a
+   * proxy can still get the new version in two clicks.
    */
   openInstaller(): boolean {
     const version = this.status.version
-    const url = version ? installerUrl(version, this.deps.env.portable ? 'portable' : 'setup') : releasePageUrl(undefined)
+    const url = version ? this.downloadUrl(version) : releasePageUrl(undefined)
     return this.deps.openUrl(url)
   }
 
