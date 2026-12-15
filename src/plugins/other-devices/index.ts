@@ -113,6 +113,9 @@ export const otherDevicesPlugin: PluginDefinition = {
           return publish({ status: 'error', message: `unexpected answer (${String(result.status)})`, checkedAt: Date.now() })
         }
         const items = parseHistory(JSON.parse(result.body))
+        // After a launch that restored a track paused, the top entry is often the song already loaded here: that is local.
+        const current = store.getState().videoId
+        if (current && items[0]?.videoId === current) tracker.noteLocal(current)
         // Nothing parsed at all is not "nothing new": say why (paused / cleared history) instead of looking idle.
         publish(items.length === 0 ? { status: 'empty', checkedAt: Date.now() } : tracker.ingest(items, Date.now()))
       } catch (err) {
@@ -124,7 +127,7 @@ export const otherDevicesPlugin: PluginDefinition = {
     }
 
     // What this PC played itself must never be reported as "elsewhere".
-    store.onChange(({ state: s, changed }) => {
+    const stopStore = store.onChange(({ state: s, changed }) => {
       if (changed.includes('videoId') && s.videoId && s.isPlaying) tracker.noteLocal(s.videoId)
       if (changed.includes('isPlaying') && s.isPlaying && state.status === 'elsewhere') publish({ status: 'idle', checkedAt: Date.now() })
     })
@@ -204,6 +207,7 @@ export const otherDevicesPlugin: PluginDefinition = {
         for (const e of HIDDEN_EVENTS) watchedWindow.removeListener(e as 'hide', syncTimer)
       }
       stopReady()
+      stopStore()
       unregister?.()
       ipcMain.removeListener(IPC.ytmAction, onAction)
       const wc = windows.ytmContents()
