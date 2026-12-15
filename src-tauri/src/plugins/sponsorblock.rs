@@ -5,7 +5,29 @@ use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tauri::AppHandle;
+
+const RETRY_AFTER: Duration = Duration::from_secs(30);
+
+/// Segments to skip; `Some(vec![])` when SponsorBlock has none (HTTP 404), `None` when the lookup failed
+/// (network error, timeout, server error, bad body), which must not be cached as "no segments".
+async fn fetch_segments(client: &reqwest::Client, url: &str) -> Option<Vec<[f64; 2]>> {
+    let resp = client.get(url).send().await.ok()?;
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Some(Vec::new());
+    }
+    if !resp.status().is_success() {
+        return None;
+    }
+    let segs = resp.json::<Vec<SbSegment>>().await.ok()?;
+    Some(
+        segs.into_iter()
+            .filter(|s| s.category == "music_offtopic" || s.category == "sponsor")
+            .map(|s| s.segment)
+            .collect(),
+    )
+}
 
 #[derive(Deserialize)]
 struct SbSegment {
@@ -19,9 +41,11 @@ pub fn spawn_sponsorblock_worker(
     settings: Arc<SettingsStore>,
 ) {
     tauri::async_runtime::spawn(async move {
-        let client = reqwest::Client::new();
+        let client = crate::plugins::http::client();
         let mut rx = shared.player_tx.subscribe();
         let mut cache: HashMap<String, Vec<[f64; 2]>> = HashMap::new();
+        // A failed lookup is retried after a pause instead of being cached as "no segments".
+        let mut failed: HashMap<String, Instant> = HashMap::new();
         let mut last_skip_to: f64 = -1.0;
 
         let mut pending = None;
@@ -45,29 +69,28 @@ pub fn spawn_sponsorblock_worker(
                 continue;
             }
             if !cache.contains_key(&state.video_id) {
+                if failed.get(&state.video_id).is_some_and(|at| at.elapsed() < RETRY_AFTER) {
+                    continue;
+                }
                 let url = format!(
                     "https://sponsor.ajay.app/api/skipSegments?videoID={}&categories=[\"music_offtopic\",\"sponsor\",\"intro\",\"outro\"]",
                     urlencoding::encode(&state.video_id)
                 );
-                let fetch = async {
-                    match client.get(&url).send().await {
-                        Ok(r) if r.status().is_success() => r
-                            .json::<Vec<SbSegment>>()
-                            .await
-                            .unwrap_or_default()
-                            .into_iter()
-                            .filter(|s| s.category == "music_offtopic" || s.category == "sponsor")
-                            .map(|s| s.segment)
-                            .collect(),
-                        _ => Vec::new(),
-                    }
-                };
-                let Some(segs) = shared.while_current(&mut rx, &state, fetch).await else {
+                let fetch = fetch_segments(client, &url);
+                let Some(result) = shared.while_current(&mut rx, &state, fetch).await else {
                     rx = rx.resubscribe();
                     let latest = shared.player.read().clone();
                     pending = Some(latest);
                     continue;
                 };
+                let Some(segs) = result else {
+                    if failed.len() > 64 {
+                        failed.clear();
+                    }
+                    failed.insert(state.video_id.clone(), Instant::now());
+                    continue;
+                };
+                failed.remove(&state.video_id);
                 if cache.len() > 64 {
                     cache.clear();
                 }
