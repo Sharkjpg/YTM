@@ -72,6 +72,23 @@ describe('deferred plugin start', () => {
     expect(started).toEqual(['a', 'c', 'b'])
   })
 
+  it('an unchanged plugin status is not re-sent to the windows', async () => {
+    let publish: ((s: Record<string, string | number | boolean>) => void) | null = null
+    const def: PluginDefinition = { ...plugin('s', false, []), start: (ctx) => void (publish = ctx.setStatus) }
+    const m = new PluginManager(services(), [def])
+    await m.startAll()
+    const seen: unknown[] = []
+    m.onChanged((list) => seen.push(list[0].status))
+    publish!({ state: 'Waiting', tone: 'warn' })
+    publish!({ state: 'Waiting', tone: 'warn' })
+    publish!({ state: 'Connected', tone: 'ok' })
+    publish!({ state: 'Connected', tone: 'ok' })
+    expect(seen).toEqual([
+      { state: 'Waiting', tone: 'warn' },
+      { state: 'Connected', tone: 'ok' }
+    ])
+  })
+
   it('only the integrations that are not needed for the first paint are deferred', () => {
     const deferred = builtinPlugins.filter((p) => p.deferStart).map((p) => p.id).sort()
     expect(deferred).toEqual(['discord', 'listening-stats', 'scrobbler', 'stream-deck-api'])

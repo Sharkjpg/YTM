@@ -112,7 +112,10 @@ export class PluginManager {
         onChange: (cb) => run.listeners.push(cb)
       },
       setStatus: (status) => {
-        this.status.set(id, status)
+        // Plugins publish often (timers, reconnect loops): an unchanged status must not re-send the whole list.
+        const prev = this.status.get(id)
+        if (prev && JSON.stringify(prev) === JSON.stringify(status)) return
+        this.status.set(id, { ...status })
         this.emit()
       },
       registerCommands: (commands) => {

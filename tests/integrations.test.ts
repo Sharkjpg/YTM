@@ -5,7 +5,7 @@ import { buildToast, shouldNotify } from '../src/plugins/notifications/toast'
 import { buildLastfmBody, buildLastfmSessionBody, buildListenBrainzPayload, lastfmSignature } from '../src/plugins/scrobbler/services'
 import { MIN_TRACK_SECONDS, ScrobbleTracker, scrobbleThreshold } from '../src/plugins/scrobbler/tracker'
 import type { ScrobbleTrack } from '../src/plugins/scrobbler/tracker'
-import { buildActivity } from '../src/plugins/discord/rpc'
+import { DiscordRpc, buildActivity } from '../src/plugins/discord/rpc'
 import { BACKUP_APP, NEVER_EXPORT, buildBackup } from '../src/main/backup'
 import type { PlayerState } from '../src/shared/types'
 
@@ -227,6 +227,27 @@ describe('Discord "Listen on YouTube Music" button', () => {
     expect(on.buttons).toEqual([{ label: 'Listen on YouTube Music', url: 'https://music.youtube.com/watch?v=abc123XYZ_-' }])
     expect(buildActivity(playing, { showArt: false, showWhenPaused: false }, 1_000_000)!.buttons).toBeUndefined()
     expect(buildActivity({ ...playing, videoId: 'bad id!' }, { showArt: false, showWhenPaused: false, showButton: true }, 1_000_000)!.buttons).toBeUndefined()
+  })
+})
+
+describe('Discord RPC status', () => {
+  it.skipIf(process.platform === 'win32')('hopping across the IPC pipes reports "waiting" once instead of flickering', async () => {
+    const { mkdtempSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const saved = process.env['XDG_RUNTIME_DIR']
+    process.env['XDG_RUNTIME_DIR'] = mkdtempSync(join(tmpdir(), 'no-discord-')) // no discord-ipc-* sockets here
+    const seen: string[] = []
+    const rpc = new DiscordRpc('123456789012345678', (s) => seen.push(s))
+    try {
+      rpc.start()
+      await new Promise((r) => setTimeout(r, 1500)) // a few 400 ms pipe hops
+    } finally {
+      rpc.stop()
+      if (saved === undefined) delete process.env['XDG_RUNTIME_DIR']
+      else process.env['XDG_RUNTIME_DIR'] = saved
+    }
+    expect(seen).toEqual(['connecting', 'waiting'])
   })
 })
 

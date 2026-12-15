@@ -129,6 +129,7 @@ export class DiscordRpc {
   private pending: DiscordActivity | null | undefined = undefined
   private lastSentJson: string | undefined
   private lastSentAt = 0
+  private lastStatus: RpcStatus | undefined
 
   constructor(
     private readonly clientId: string,
@@ -137,6 +138,7 @@ export class DiscordRpc {
 
   start(): void {
     this.stopped = false
+    this.lastStatus = undefined
     this.connect()
   }
 
@@ -163,9 +165,16 @@ export class DiscordRpc {
     this.flush()
   }
 
+  /** Reports only real changes; hopping across the 10 pipes stays "waiting" instead of flickering. */
+  private report(status: RpcStatus): void {
+    if (status === this.lastStatus) return
+    this.lastStatus = status
+    this.onStatus(status)
+  }
+
   private connect(): void {
     if (this.stopped) return
-    this.onStatus('connecting')
+    if (this.lastStatus !== 'waiting') this.report('connecting')
     const socket = createConnection(pipePath(this.pipeIndex))
     this.socket = socket
     this.decoder = new FrameDecoder()
@@ -186,7 +195,7 @@ export class DiscordRpc {
         else if (f.op === OP.FRAME && (f.data as { evt?: string } | null)?.evt === 'READY') {
           this.ready = true
           this.lastSentJson = undefined
-          this.onStatus('connected')
+          this.report('connected')
           this.flush()
         }
       }
@@ -198,7 +207,7 @@ export class DiscordRpc {
       if (this.stopped) return
       // Try the next pipe first (Discord may be on discord-ipc-1..9), then wait and retry quietly.
       this.pipeIndex = (this.pipeIndex + 1) % 10
-      this.onStatus('waiting')
+      this.report('waiting')
       if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
       this.reconnectTimer = setTimeout(() => this.connect(), this.pipeIndex === 0 ? RECONNECT_MS : 400)
     }
