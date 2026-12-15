@@ -108,6 +108,65 @@ fn run_bar_action(app: &AppHandle, action: &str) {
     }
 }
 
+/// Name of the WebKitGTK script message handler the page posts to (window.webkit.messageHandlers.ytmd).
+#[cfg(target_os = "linux")]
+const LINUX_BRIDGE_HANDLER: &str = "ytmd";
+
+/// One message from ytm_bridge.js, whichever platform channel it came through.
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+fn handle_bridge_message(app: &AppHandle, shared: &Arc<AppSharedState>, body: &str) {
+    let Ok(msg) = serde_json::from_str::<BridgeMsg>(body) else {
+        return;
+    };
+    match msg {
+        BridgeMsg::State(snap) => {
+            let next = PlayerState {
+                active_provider: ProviderId::YoutubeMusic,
+                has_track: snap.has_track,
+                is_ad: snap.is_ad,
+                video_id: snap.video_id,
+                title: snap.title,
+                artist: snap.artist,
+                album: snap.album,
+                artwork_url: snap.artwork_url,
+                duration: snap.duration,
+                current_time: snap.current_time,
+                is_playing: snap.is_playing,
+                volume: snap.volume,
+                is_muted: snap.is_muted,
+                like_state: snap.like_state,
+                shuffle: snap.shuffle,
+                repeat: snap.repeat,
+                updated_at: now_ms(),
+            };
+            let was_playing = std::mem::replace(&mut *shared.player.write(), next.clone()).is_playing;
+            if was_playing != next.is_playing && *shared.window_mode.read() == WindowMode::Tray {
+                if let Some(ytm) = app.get_webview("ytm") {
+                    sync_policy(&ytm, shared);
+                }
+            }
+            let _ = shared.player_tx.send(next.clone());
+            let _ = app.emit("player:state", &next);
+        }
+        BridgeMsg::Nav(nav) => {
+            *shared.nav.write() = nav.clone();
+            let _ = app.emit("nav:state", &nav);
+        }
+        BridgeMsg::Viz(bands) => {
+            if !shared.viz_views.lock().is_empty() {
+                let _ = app.emit("viz:frame", &bands);
+            }
+        }
+        BridgeMsg::Action(action) => {
+            // These create/resize webviews. Creating a WebView2 child from the main thread
+            // deadlocks it (the popover stays about:blank and every IPC call hangs), so run
+            // them on the worker pool exactly like the `#[tauri::command(async)]` versions.
+            let app = app.clone();
+            tauri::async_runtime::spawn_blocking(move || run_bar_action(&app, &action));
+        }
+    }
+}
+
 pub fn app_url(route: &str) -> WebviewUrl {
     WebviewUrl::App(format!("index.html#/{route}").into())
 }
@@ -172,6 +231,52 @@ pub fn destroy_overlay_webview(window: &Window, name: &str) {
     }
 }
 
+/// Puts a child webview of `window` at a position and size (logical pixels).
+fn place(window: &Window, view: &tauri::Webview, pos: LogicalPosition<f64>, size: LogicalSize<f64>) {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = window;
+        place_in_layout(view, pos, size);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = window;
+        let _ = view.set_position(pos);
+        let _ = view.set_size(size);
+    }
+}
+
+/// On Linux, Tauri packs every child webview into the window's vertical GtkBox, which stacks them and ignores
+/// set_position / set_size (wry only honours bounds inside a GtkFixed). So the first time a child webview is laid out
+/// it moves into a GtkFixed that fills that box, and from then on it is placed there directly.
+#[cfg(target_os = "linux")]
+fn place_in_layout(view: &tauri::Webview, pos: LogicalPosition<f64>, size: LogicalSize<f64>) {
+    let (x, y) = (pos.x.round() as i32, pos.y.round() as i32);
+    let (w, h) = ((size.width.round() as i32).max(1), (size.height.round() as i32).max(1));
+    let _ = view.with_webview(move |wv| {
+        use gtk::prelude::*;
+        let widget: gtk::Widget = wv.inner().upcast();
+        let Some(parent) = widget.parent() else { return };
+        if let Ok(layout) = parent.clone().downcast::<gtk::Layout>() {
+            layout.move_(&widget, x, y);
+        } else if let Ok(vbox) = parent.downcast::<gtk::Box>() {
+            let layout = vbox
+                .children()
+                .into_iter()
+                .find_map(|c| c.downcast::<gtk::Layout>().ok())
+                .unwrap_or_else(|| {
+                    let f = gtk::Layout::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
+                    vbox.pack_start(&f, true, true, 0);
+                    f.show();
+                    f
+                });
+            vbox.remove(&widget); // `widget` keeps its own reference, so the webview survives the move
+            layout.put(&widget, x, y);
+        }
+        widget.set_size_request(w, h);
+    });
+}
+
 pub fn layout_children(window: &Window, shared: &AppSharedState) {
     let Ok(size) = window.inner_size() else {
         return;
@@ -182,8 +287,7 @@ pub fn layout_children(window: &Window, shared: &AppSharedState) {
     let body_h = (h - TITLEBAR_HEIGHT).max(0.0);
 
     if let Some(tb) = window.get_webview("titlebar") {
-        let _ = tb.set_position(LogicalPosition::new(0.0, 0.0));
-        let _ = tb.set_size(LogicalSize::new(w, TITLEBAR_HEIGHT));
+        place(window, &tb, LogicalPosition::new(0.0, 0.0), LogicalSize::new(w, TITLEBAR_HEIGHT));
     }
 
     let lyrics_open = *shared.lyrics_visible.read();
@@ -191,15 +295,13 @@ pub fn layout_children(window: &Window, shared: &AppSharedState) {
     let ytm_w = (w - lyrics_w).max(0.0);
 
     if let Some(ytm) = window.get_webview("ytm") {
-        let _ = ytm.set_position(LogicalPosition::new(0.0, TITLEBAR_HEIGHT));
-        let _ = ytm.set_size(LogicalSize::new(ytm_w, body_h));
+        place(window, &ytm, LogicalPosition::new(0.0, TITLEBAR_HEIGHT), LogicalSize::new(ytm_w, body_h));
     }
 
     if lyrics_open {
         ensure_overlay_webview(window, "lyrics", "lyrics");
         if let Some(lyr) = window.get_webview("lyrics") {
-            let _ = lyr.set_position(LogicalPosition::new(ytm_w, TITLEBAR_HEIGHT));
-            let _ = lyr.set_size(LogicalSize::new(lyrics_w, body_h));
+            place(window, &lyr, LogicalPosition::new(ytm_w, TITLEBAR_HEIGHT), LogicalSize::new(lyrics_w, body_h));
             let _ = lyr.show();
         }
     } else {
@@ -209,8 +311,7 @@ pub fn layout_children(window: &Window, shared: &AppSharedState) {
     if *shared.settings_visible.read() {
         ensure_overlay_webview(window, "settings", "settings");
         if let Some(settings_wv) = window.get_webview("settings") {
-            let _ = settings_wv.set_position(LogicalPosition::new(0.0, TITLEBAR_HEIGHT));
-            let _ = settings_wv.set_size(LogicalSize::new(w, body_h));
+            place(window, &settings_wv, LogicalPosition::new(0.0, TITLEBAR_HEIGHT), LogicalSize::new(w, body_h));
             let _ = settings_wv.show();
         }
     } else {
@@ -222,8 +323,7 @@ pub fn layout_children(window: &Window, shared: &AppSharedState) {
         if let Some(pop_wv) = window.get_webview("popover") {
             let pw = 340.0;
             let ph = 380.0;
-            let _ = pop_wv.set_position(LogicalPosition::new((w - pw - 16.0).max(0.0), TITLEBAR_HEIGHT + 8.0));
-            let _ = pop_wv.set_size(LogicalSize::new(pw, ph));
+            place(window, &pop_wv, LogicalPosition::new((w - pw - 16.0).max(0.0), TITLEBAR_HEIGHT + 8.0), LogicalSize::new(pw, ph));
             let _ = pop_wv.show();
         }
     } else {
@@ -235,8 +335,7 @@ pub fn layout_children(window: &Window, shared: &AppSharedState) {
         if let Some(pal_wv) = window.get_webview("palette") {
             let pw = 560.0_f64.min(w - 32.0);
             let ph = 420.0_f64.min(body_h - 32.0);
-            let _ = pal_wv.set_position(LogicalPosition::new((w - pw) / 2.0, TITLEBAR_HEIGHT + 48.0));
-            let _ = pal_wv.set_size(LogicalSize::new(pw, ph));
+            place(window, &pal_wv, LogicalPosition::new((w - pw) / 2.0, TITLEBAR_HEIGHT + 48.0), LogicalSize::new(pw, ph));
             let _ = pal_wv.show();
         }
     } else {
@@ -275,6 +374,7 @@ pub fn set_mode(window: &Window, shared: &AppSharedState, mode: WindowMode) {
         return;
     }
     shared.lyrics_changed.notify_one();
+    #[cfg(windows)]
     let visible = mode == WindowMode::Foreground;
     for view in window.webviews() {
         if view.label() == "ytm" {
@@ -409,6 +509,9 @@ pub fn create_main_window(
         LogicalSize::new(w, body_h),
     )?;
 
+    // The YouTube Music page reports player state, navigation, visualizer bands and player-bar clicks over a raw
+    // message channel (not Tauri IPC, which stays closed to the remote page). Each platform's webview has its own
+    // channel; ytm_bridge.js posts to whichever one exists, and both end up in handle_bridge_message.
     #[cfg(windows)]
     {
         let ytm_shared_msg = shared.clone();
@@ -431,55 +534,7 @@ pub fn create_main_window(
                             let mut raw = Default::default();
                             if args.TryGetWebMessageAsString(&mut raw).is_ok() {
                                 let body = take_pwstr(raw);
-                                if let Ok(msg) = serde_json::from_str::<BridgeMsg>(&body) {
-                                    match msg {
-                                        BridgeMsg::State(snap) => {
-                                            let next = PlayerState {
-                                                active_provider: ProviderId::YoutubeMusic,
-                                                has_track: snap.has_track,
-                                                is_ad: snap.is_ad,
-                                                video_id: snap.video_id,
-                                                title: snap.title,
-                                                artist: snap.artist,
-                                                album: snap.album,
-                                                artwork_url: snap.artwork_url,
-                                                duration: snap.duration,
-                                                current_time: snap.current_time,
-                                                is_playing: snap.is_playing,
-                                                volume: snap.volume,
-                                                is_muted: snap.is_muted,
-                                                like_state: snap.like_state,
-                                                shuffle: snap.shuffle,
-                                                repeat: snap.repeat,
-                                                updated_at: now_ms(),
-                                            };
-                                            let was_playing = std::mem::replace(&mut *ytm_shared_msg.player.write(), next.clone()).is_playing;
-                                            if was_playing != next.is_playing && *ytm_shared_msg.window_mode.read() == WindowMode::Tray {
-                                                if let Some(ytm) = ytm_app_msg.get_webview("ytm") {
-                                                    sync_policy(&ytm, &ytm_shared_msg);
-                                                }
-                                            }
-                                            let _ = ytm_shared_msg.player_tx.send(next.clone());
-                                            let _ = ytm_app_msg.emit("player:state", &next);
-                                        }
-                                        BridgeMsg::Nav(nav) => {
-                                            *ytm_shared_msg.nav.write() = nav.clone();
-                                            let _ = ytm_app_msg.emit("nav:state", &nav);
-                                        }
-                                        BridgeMsg::Viz(bands) => {
-                                            if !ytm_shared_msg.viz_views.lock().is_empty() {
-                                                let _ = ytm_app_msg.emit("viz:frame", &bands);
-                                            }
-                                        }
-                                        BridgeMsg::Action(action) => {
-                                            // These create/resize webviews. Creating a WebView2 child from the main thread
-                                            // deadlocks it (the popover stays about:blank and every IPC call hangs), so run
-                                            // them on the worker pool exactly like the `#[tauri::command(async)]` versions.
-                                            let app = ytm_app_msg.clone();
-                                            tauri::async_runtime::spawn_blocking(move || run_bar_action(&app, &action));
-                                        }
-                                    }
-                                }
+                                handle_bridge_message(&ytm_app_msg, &ytm_shared_msg, &body);
                             }
                             Ok(())
                         })),
@@ -487,6 +542,32 @@ pub fn create_main_window(
                     );
                 }
             }
+        });
+    }
+
+    // Linux: child webviews start stacked in the window's GtkBox; place them now rather than on the first resize.
+    #[cfg(target_os = "linux")]
+    layout_children(&window, &shared);
+
+    // Linux (WebKitGTK): the page posts to window.webkit.messageHandlers.ytmd.
+    #[cfg(target_os = "linux")]
+    {
+        let ytm_shared_msg = shared.clone();
+        let ytm_app_msg = app.clone();
+        let _ = ytm_wv.with_webview(move |wv| {
+            use webkit2gtk::{UserContentManagerExt, WebViewExt};
+            let Some(manager) = wv.inner().user_content_manager() else {
+                return;
+            };
+            manager.connect_script_message_received(Some(LINUX_BRIDGE_HANDLER), move |_, result| {
+                if let Some(value) = result.js_value() {
+                    use javascriptcore::ValueExt;
+                    if value.is_string() {
+                        handle_bridge_message(&ytm_app_msg, &ytm_shared_msg, value.to_str().as_str());
+                    }
+                }
+            });
+            manager.register_script_message_handler(LINUX_BRIDGE_HANDLER);
         });
     }
 

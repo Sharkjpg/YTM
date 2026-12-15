@@ -51,6 +51,14 @@ pub fn win_close(app: AppHandle) {
     }
 }
 
+/// Starts moving the window that holds the calling webview, from a mousedown on a `.drag` area. WebView2 moves the
+/// window for `-webkit-app-region: drag` by itself; WebKitGTK (Linux) ignores that CSS, so tauri-bridge.ts calls this
+/// there instead.
+#[tauri::command]
+pub fn win_start_drag(webview: tauri::Webview) {
+    let _ = webview.window().start_dragging();
+}
+
 #[tauri::command]
 pub fn win_is_maximized(app: AppHandle) -> bool {
     app.get_window("main")

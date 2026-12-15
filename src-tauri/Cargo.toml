@@ -46,6 +46,14 @@ windows = { version = "0.58", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+# Linux: the page's raw message channel and child webview placement (see handle_bridge_message and place_in_fixed in
+# windows.rs). These crates are already in the dependency tree through Tauri's WebKitGTK backend; listing them here
+# only lets windows.rs name their types.
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = { version = "2.0", features = ["v2_40"] }
+javascriptcore-rs = "1.1"
+gtk = "0.18"
+
 [profile.release]
 panic = "abort"
 codegen-units = 1

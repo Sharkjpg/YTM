@@ -87,6 +87,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::win_minimize,
+            commands::win_start_drag,
             commands::win_toggle_maximize,
             commands::win_close,
             commands::win_is_maximized,
