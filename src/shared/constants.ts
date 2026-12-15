@@ -5,7 +5,7 @@ export const TITLEBAR_HEIGHT = 36
 export const DEFAULT_API_PORT = 26538
 
 /** The Stream Deck plugin file attached to every GitHub release (the "latest" alias always points at the newest one). */
-export const STREAM_DECK_PLUGIN_URL = 'https://github.com/Kyszi/YTM/releases/latest/download/com.ytmdesktop.streamdeck.streamDeckPlugin'
+export const STREAM_DECK_PLUGIN_URL = 'https://github.com/Sharkjpg/YTM/releases/latest/download/com.ytmdesktop.streamdeck.streamDeckPlugin'
 export const API_HOST = '127.0.0.1'
 export const API_PREFIX = '/api/v1'
 
