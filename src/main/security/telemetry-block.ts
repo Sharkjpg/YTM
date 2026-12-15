@@ -40,15 +40,16 @@ export function isTelemetryUrl(raw: string): boolean {
   return false
 }
 
-/** webRequest filter: only requests to these hosts ever reach the listener (everything else costs nothing). */
+/**
+ * webRequest filter: only requests that may be one of the endpoints above ever reach the listener, so the player's own
+ * traffic (API calls, images, the page) never waits on a JS callback. These are Chromium match patterns, whose path part
+ * also matches the query string, so `/log_event*` covers `/log_event`, `/log_event?…` and `/log_event/…`;
+ * `*.youtube.com` also matches youtube.com itself. isTelemetryUrl stays the precise check.
+ */
 export const TELEMETRY_FILTER_URLS = [
-  'https://*.youtube.com/*',
-  'https://youtube.com/*',
-  'https://play.google.com/*',
-  'https://www.google-analytics.com/*',
-  'https://analytics.google.com/*',
-  'https://www.googletagmanager.com/*',
-  'https://stats.g.doubleclick.net/*'
+  ...['*.youtube.com', 'youtube.com'].flatMap((host) => YOUTUBE_BEACON_PATHS.map((path) => `https://${host}${path}*`)),
+  'https://play.google.com/log*',
+  ...ANALYTICS_HOSTS.map((host) => `https://${host}/*`)
 ]
 
 export interface TelemetryBlocker {
