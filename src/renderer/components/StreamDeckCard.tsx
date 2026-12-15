@@ -83,7 +83,7 @@ export function StreamDeckCard({ plugin }: { plugin: PluginInfo }): React.JSX.El
             <Btn
               onClick={() => {
                 setDownloadNote('Opening the download in your browser… double-click the file when it finishes.')
-                void window.ytmd.plugins.runAction(plugin.id, 'download-plugin').catch(() => setDownloadNote('Could not open the browser. Get it from github.com/Kyszi/YTM/releases/latest.'))
+                void window.ytmd.plugins.runAction(plugin.id, 'download-plugin').catch(() => setDownloadNote('Could not open the browser. Get it from github.com/Sharkjpg/YTM/releases/latest.'))
               }}
               title="Downloads com.ytmdesktop.streamdeck.streamDeckPlugin from the latest GitHub release"
             >

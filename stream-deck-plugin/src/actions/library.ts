@@ -70,15 +70,19 @@ abstract class FeatureKey extends SingletonAction<FeatureSettings> {
   protected abstract commandFor(settings: FeatureSettings): string | null
 
   protected settings = new Map<string, FeatureSettings>()
+  /** The image each key shows now: an unchanged one is not sent to the Stream Deck app again (every poll repaints). */
+  private shown = new Map<string, string>()
 
   override onWillAppear(ev: WillAppearEvent<FeatureSettings>): void {
     this.settings.set(ev.action.id, ev.payload.settings)
+    this.shown.delete(ev.action.id)
     extras.join(ev.action.id)
     void this.repaint()
   }
 
   override onWillDisappear(ev: WillDisappearEvent<FeatureSettings>): void {
     this.settings.delete(ev.action.id)
+    this.shown.delete(ev.action.id)
     extras.leave(ev.action.id)
   }
 
@@ -96,7 +100,11 @@ abstract class FeatureKey extends SingletonAction<FeatureSettings> {
 
   protected async repaint(): Promise<void> {
     for (const a of this.actions) {
-      if (a.isKey()) await a.setImage(this.image(this.settings.get(a.id) ?? {}))
+      if (!a.isKey()) continue
+      const image = this.image(this.settings.get(a.id) ?? {})
+      if (this.shown.get(a.id) === image) continue
+      this.shown.set(a.id, image)
+      await a.setImage(image)
     }
   }
 }
@@ -176,15 +184,18 @@ export class MiniPlayerAction extends FeatureKey {
 export class PlaylistAction extends SingletonAction<FeatureSettings> {
   private titles = new Map<string, string>()
   private settings = new Map<string, FeatureSettings>()
+  private shown = new Map<string, string>()
 
   override onWillAppear(ev: WillAppearEvent<FeatureSettings>): void {
     this.settings.set(ev.action.id, ev.payload.settings)
+    this.shown.delete(ev.action.id)
     void this.repaint()
     if (ev.payload.settings.playlistId && this.titles.size === 0) void this.loadTitles().then(() => this.repaint())
   }
 
   override onWillDisappear(ev: WillDisappearEvent<FeatureSettings>): void {
     this.settings.delete(ev.action.id)
+    this.shown.delete(ev.action.id)
   }
 
   override onDidReceiveSettings(ev: DidReceiveSettingsEvent<FeatureSettings>): void {
@@ -217,7 +228,10 @@ export class PlaylistAction extends SingletonAction<FeatureSettings> {
       if (!a.isKey()) continue
       const s = this.settings.get(a.id) ?? {}
       const title = (s.playlistId && this.titles.get(s.playlistId)) || s.playlistTitle || ''
-      await a.setImage(playlistKey(title, !!s.playlistId))
+      const image = playlistKey(title, !!s.playlistId)
+      if (this.shown.get(a.id) === image) continue
+      this.shown.set(a.id, image)
+      await a.setImage(image)
     }
   }
 }

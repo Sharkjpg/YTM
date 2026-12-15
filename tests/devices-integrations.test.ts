@@ -138,7 +138,7 @@ describe('Discord Rich Presence: connection helpers', () => {
 describe('Stream Deck: download the plugin', () => {
   it('has a download button that opens the latest-release asset in the browser', async () => {
     expect(streamDeckApiPlugin.fields.find((f) => f.key === 'download')).toMatchObject({ type: 'action', actionId: 'download-plugin', label: 'Download Stream Deck Plugin' })
-    expect(STREAM_DECK_PLUGIN_URL).toBe('https://github.com/Kyszi/YTM/releases/latest/download/com.ytmdesktop.streamdeck.streamDeckPlugin')
+    expect(STREAM_DECK_PLUGIN_URL).toBe('https://github.com/Sharkjpg/YTM/releases/latest/download/com.ytmdesktop.streamdeck.streamDeckPlugin')
     expect(isSafeExternalUrl(STREAM_DECK_PLUGIN_URL)).toBe(true) // https only, so the guarded opener accepts it
 
     let handler: ((id: string) => void | Promise<void>) | null = null

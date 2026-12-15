@@ -28,6 +28,12 @@ export function buildListenBrainzPayload(type: ListenType, track: ScrobbleTrack,
   return { listen_type: type, payload: [listen] }
 }
 
+/** Several listens in one request (a retried backlog): `import` with each listen's own timestamp; one listen stays `single`. */
+export function buildListenBrainzBatchPayload(items: readonly { track: ScrobbleTrack; startedAt: number }[]): Record<string, unknown> {
+  const payload = items.map(({ track, startedAt }) => (buildListenBrainzPayload('single', track, startedAt).payload as unknown[])[0])
+  return { listen_type: items.length === 1 ? 'single' : 'import', payload }
+}
+
 // --------------------------------------------------------------------- Last.fm
 /** Last.fm request signature: md5 of every parameter (sorted, excluding `format`) as name+value, plus the secret. */
 export function lastfmSignature(params: Record<string, string>, secret: string): string {
@@ -57,6 +63,21 @@ export function buildLastfmBody(method: 'track.scrobble' | 'track.updateNowPlayi
   if (track.album) params.album = text(track.album)
   if (track.duration > 0) params.duration = String(Math.round(track.duration))
   if (method === 'track.scrobble') params.timestamp = String(startedAt ?? Math.floor(Date.now() / 1000))
+  const body = new URLSearchParams({ ...params, api_sig: lastfmSignature(params, auth.secret) })
+  body.set('format', 'json')
+  return body
+}
+
+/** Form body for one `track.scrobble` request carrying up to 50 scrobbles (Last.fm's array notation: artist[0], ...). */
+export function buildLastfmBatchBody(items: readonly { track: ScrobbleTrack; startedAt: number }[], auth: LastfmAuth): URLSearchParams {
+  const params: Record<string, string> = { method: 'track.scrobble', api_key: auth.apiKey, sk: auth.sessionKey }
+  items.slice(0, 50).forEach(({ track, startedAt }, i) => {
+    params[`artist[${i}]`] = text(track.artist) || 'Unknown artist'
+    params[`track[${i}]`] = text(track.title)
+    params[`timestamp[${i}]`] = String(startedAt)
+    if (track.album) params[`album[${i}]`] = text(track.album)
+    if (track.duration > 0) params[`duration[${i}]`] = String(Math.round(track.duration))
+  })
   const body = new URLSearchParams({ ...params, api_sig: lastfmSignature(params, auth.secret) })
   body.set('format', 'json')
   return body

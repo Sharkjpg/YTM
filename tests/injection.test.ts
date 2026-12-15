@@ -195,10 +195,30 @@ describe('player-bar surface gestures', () => {
     expect(wheel('#page')).toBe(true)
   })
 
+  it('keeps its non-passive wheel listeners off the document (page scrolling never waits for them)', () => {
+    ;(window as unknown as { __ytmdBar: { destroy(): void } }).__ytmdBar.destroy()
+    const add = vi.spyOn(document, 'addEventListener')
+    inject()
+    expect(add.mock.calls.filter((c) => c[0] === 'wheel')).toEqual([])
+    add.mockRestore()
+    expect(wheel('.middle-controls')).toBe(false)
+  })
+
+  it('follows a player bar that YouTube Music replaced', async () => {
+    const old = document.querySelector('ytmusic-player-bar')!
+    const fresh = old.cloneNode(true) as Element
+    fresh.querySelectorAll('.ytmd-bar-actions, .ytmd-quality').forEach((n) => n.remove())
+    old.replaceWith(fresh)
+    await vi.advanceTimersByTimeAsync(6_000) // the heartbeat re-mounts next to the new bar
+    expect(wheel('.middle-controls')).toBe(false)
+    expect(wheel('#page')).toBe(true)
+  })
+
   it('is removed again on destroy', () => {
     ;(window as unknown as { __ytmdBar: { destroy(): void } }).__ytmdBar.destroy()
     click('.left-controls')
     expect(reached).toEqual(['click'])
+    expect(wheel('.middle-controls')).toBe(true) // the bar's wheel listener went with it
   })
 })
 
@@ -289,6 +309,27 @@ describe('audio output: remembered device, graceful fallback', () => {
     listeners['devicechange']?.()
     await flush()
     expect(events).toEqual(['sink-fallback', 'sink-fallback'])
+  })
+
+  it('hands the output back to the system default when the device choice is cleared (Sound add-on turned off)', async () => {
+    audio().setSink('dac1', 'USB DAC')
+    await flush()
+    audio().setSink('', '')
+    await flush()
+    expect(sunk).toEqual(['dac1', ''])
+  })
+
+  it('re-checks the device by events, not by a 5 s poll', async () => {
+    const video = document.querySelector('video')!
+    Object.defineProperty(video, 'paused', { configurable: true, get: () => false })
+    audio().setSink('dac1', 'USB DAC')
+    video.dispatchEvent(new Event('play'))
+    await flush()
+    expect(vi.getTimerCount()).toBe(0)
+    ;(video as unknown as { sinkId: string }).sinkId = '' // the player lost the device (e.g. a new media element)
+    video.dispatchEvent(new Event('play'))
+    await flush()
+    expect(sunk).toEqual(['dac1', 'dac1'])
   })
 
   it('does nothing when no device was ever chosen, and never reports a fallback while the list is empty', async () => {

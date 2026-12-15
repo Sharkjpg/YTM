@@ -33,6 +33,8 @@ export type PairStatus =
   | { state: 'expired' }
 
 export const PENDING_TTL_MS = 60_000
+/** How long an answered request (an approved one holds the token) waits to be collected by its poller. */
+export const ANSWERED_TTL_MS = 60_000
 export const ARM_TTL_MS = 120_000
 const WINDOW_MS = 60_000
 const MAX_REQUESTS_PER_WINDOW = 6
@@ -89,8 +91,9 @@ export class PairingManager {
     return this.pending?.state === 'pending'
   }
 
+  /** Drops a request whose time is up: unanswered, or answered but never collected (it would hold the token forever). */
   private expire(): void {
-    if (this.pending && this.pending.state === 'pending' && this.deps.now() >= this.pending.expiresAt) this.pending = null
+    if (this.pending && this.deps.now() >= this.pending.expiresAt) this.pending = null
   }
 
   request(client: unknown): PairRequestResult {
@@ -131,6 +134,10 @@ export class PairingManager {
       this.pending = null // the answer came too late
       return
     }
+    // The poller gets its own window to collect the answer; after that the entry (and the token in it) is dropped.
+    entry.expiresAt = this.deps.now() + ANSWERED_TTL_MS
+    const drop = setTimeout(() => this.expire(), ANSWERED_TTL_MS + 50)
+    drop.unref?.()
     if (allowed) {
       entry.state = 'approved'
       entry.token = this.deps.token() ?? undefined

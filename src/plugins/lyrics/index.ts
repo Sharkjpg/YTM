@@ -111,7 +111,13 @@ export const lyricsPlugin: PluginDefinition = {
       execInPage(wc, `window.__ytmdBL && window.__ytmdBL.setConfig(${JSON.stringify(buildPageConfig(ctx.settings.get()))});`)
     }
 
+    // An injection is async (CSS first): one that finishes after the plugin stopped, after the page UI was turned off or
+    // after a newer injection started must neither re-create the UI nor keep its stylesheet (a stray duplicate).
+    let stopped = false
+    let injectGen = 0
+
     const removePage = async (): Promise<void> => {
+      injectGen++
       const wc = windows.ytmContents()
       if (!wc || wc.isDestroyed()) return
       if (cssKey) await wc.removeInsertedCSS(cssKey).catch(() => undefined)
@@ -129,7 +135,12 @@ export const lyricsPlugin: PluginDefinition = {
       // Inserted CSS and the page script die with each full page load; a settings change re-runs this too.
       const previous = cssKey
       cssKey = null
+      const gen = ++injectGen
       const done = (key: string | null): void => {
+        if (stopped || gen !== injectGen || wc.isDestroyed()) {
+          if (key && !wc.isDestroyed()) void wc.removeInsertedCSS(key).catch(() => undefined)
+          return
+        }
         cssKey = key
         execInPage(wc, bridgeSource())
         pushConfig()
@@ -321,6 +332,7 @@ export const lyricsPlugin: PluginDefinition = {
     })
 
     return async () => {
+      stopped = true
       ticket++ // a lookup still running must not publish after the plugin has stopped
       unsubscribe()
       stopRelay()

@@ -328,6 +328,15 @@ describe('page script packaging', () => {
     expect(betterLyricsBridge.toString()).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write/)
   })
 
+  it('animations stay paused unless playing: no `animation:` shorthand resets an earlier play-state in the same rule', () => {
+    for (const [, body] of BETTER_LYRICS_CSS.matchAll(/\{([^{}]*)\}/g)) {
+      const shorthand = body.search(/(^|[;\s])animation\s*:/)
+      const state = body.search(/animation-play-state\s*:/)
+      if (shorthand >= 0 && state >= 0) expect(state, body).toBeGreaterThan(shorthand)
+    }
+    expect(BETTER_LYRICS_CSS).toMatch(/\.bl-mesh \{[^}]*animation: bl-mesh[^}]*animation-play-state: paused/)
+  })
+
   it('stylesheet is scoped to our own elements', () => {
     const css = BETTER_LYRICS_CSS.replace(/\/\*[\s\S]*?\*\//g, '')
     const preludes = [...css.matchAll(/([^{}]+)\{/g)].map((m) => m[1].trim()).filter((s) => !s.startsWith('@') && !/^(from|to|\d+%)$/.test(s))

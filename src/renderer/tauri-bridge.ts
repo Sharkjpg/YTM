@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
+import { version } from '../../package.json'
 import type {
   CommandInfo,
   CookieImportResult,
@@ -40,7 +41,7 @@ export function installTauriBridge(): void {
   const api: ShellApi = {
     platform: 'win32',
     versions: { electron: '', chrome: 'WebView2', node: 'Rust' },
-    version: '1.0.9',
+    version,
     window: {
       minimize: () => void invoke('win_minimize'),
       toggleMaximize: () => void invoke('win_toggle_maximize'),

@@ -39,6 +39,7 @@ export const discordPlugin: PluginDefinition = {
         ...(notice ? { notice: notice.text, noticeTone: notice.tone } : {})
       })
     const setState = (text: string, tone: 'ok' | 'warn' | 'error' | 'info'): void => {
+      if (state.text === text && state.tone === tone) return
       state = { text, tone }
       publish()
     }

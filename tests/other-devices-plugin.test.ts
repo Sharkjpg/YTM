@@ -192,6 +192,25 @@ describe('Other Devices plugin', () => {
     t.dispose()
   })
 
+  it('a track restored paused at launch is local even though it never played here', async () => {
+    const t = await start()
+    t.store.update({ videoId: 'aaaaaaaaaaa', hasTrack: true, isPlaying: false }) // resumed paused: never "played"
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(String(t.status()['state'])).toBe('Nothing new on other devices')
+    expect(t.status()['canContinue']).toBe(false)
+    t.dispose()
+  })
+
+  it('stops listening to the player store when disposed', async () => {
+    const t = await start()
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(t.status()['canContinue']).toBe(true) // a notice is up: playing here would clear it
+    t.dispose()
+    pageCalls.length = 0
+    t.store.update({ videoId: 'localvideo01', hasTrack: true, isPlaying: true })
+    expect(lastRemote()).toBeUndefined()
+  })
+
   it('starting playback here clears the notice', async () => {
     const t = await start()
     await vi.advanceTimersByTimeAsync(20_000)

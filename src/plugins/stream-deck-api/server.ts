@@ -262,6 +262,8 @@ export class ApiServer {
     await this.app.listen({ host, port: this.options.port })
     const address = this.app.server.address()
     this.boundPort = typeof address === 'object' && address ? address.port : this.options.port
+    // A late socket/server error (e.g. a client reset) must never become an uncaught exception in the main process.
+    this.app.server.on('error', () => undefined)
 
     // `ws` (~17 ms to load) is only needed once the server is listening, so it is loaded here and not at app startup.
     const ws = await import('ws')
@@ -270,6 +272,7 @@ export class ApiServer {
     this.wss = wss
 
     this.app.server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+      socket.on('error', () => undefined)
       const url = req.url ?? ''
       const pathname = url.split('?')[0]
       if (pathname !== '/ws') {
@@ -287,6 +290,8 @@ export class ApiServer {
 
     wss.on('connection', (ws: WebSocket & { isAlive?: boolean }) => {
       ws.isAlive = true
+      // Oversized / invalid frames surface as 'error' on the socket: without a listener that throws in the main process.
+      ws.on('error', () => ws.terminate())
       ws.on('pong', () => {
         ws.isAlive = true
       })

@@ -23,12 +23,22 @@ import { EXTENSION_FOR, MAX_BACKGROUNDS_TOTAL_BYTES, MAX_BACKGROUND_BYTES, MAX_S
 import { themeBridge } from './inject'
 import { ambientFromBitmap } from './palette'
 
+/** The palette is read from a 32x32 bitmap: ask Google's image CDN for a small thumbnail instead of the full cover. */
+export function smallArtworkUrl(url: string): string {
+  try {
+    if (!/(^|\.)(googleusercontent\.com|ggpht\.com)$/.test(new URL(url).hostname)) return url
+  } catch {
+    return url
+  }
+  return url.replace(/=(?:w\d+-h\d+|s\d+)[^?]*$/, '=w64-h64-l90-rj')
+}
+
 /** Downloads the artwork and returns its dominant colors (null on any failure). */
 async function computeAmbient(url: string): Promise<AmbientColors | null> {
   const safe = sanitizeImageUrl(url)
   if (!safe) return null
   try {
-    const res = await net.fetch(safe)
+    const res = await net.fetch(smallArtworkUrl(safe), { signal: AbortSignal.timeout(5000) })
     if (!res.ok || Number(res.headers.get('content-length') ?? 0) > 8_000_000) return null
     const buf = Buffer.from(await res.arrayBuffer())
     if (buf.length > 8_000_000) return null
@@ -64,6 +74,10 @@ export const appearancePlugin: PluginDefinition = {
 
     let baseKey: string | null = null
     let customKey: string | null = null
+    let customText = '' // the CSS behind customKey: an unchanged text is never removed and re-inserted
+    let cssChain: Promise<void> = Promise.resolve() // insert/remove run one after another (no stray overlapping copies)
+    let stopped = false
+    let bridgeIn: WebContents | null = null // the page that already has the theme script (reset on every page load)
     let ambient: AmbientColors | null = null
     let lastArt = ''
     const cache = new Map<string, AmbientColors | null>()
@@ -79,17 +93,36 @@ export const appearancePlugin: PluginDefinition = {
     const pushVars = (wc: WebContents): void => {
       const s = settings()
       const vars = buildVars(s, ambient)
-      execInPage(
-        wc,
-        `(${themeBridge.toString()})(${classifyGuideEntry.toString()}); window.__ytmdTheme.set(${JSON.stringify(vars)}); window.__ytmdTheme.setFlags(${JSON.stringify(buildFlags(s))}); window.__ytmdTheme.setImage(${JSON.stringify(imageUrl(s))});`
-      )
+      const calls = `window.__ytmdTheme.set(${JSON.stringify(vars)}); window.__ytmdTheme.setFlags(${JSON.stringify(buildFlags(s))}); window.__ytmdTheme.setImage(${JSON.stringify(imageUrl(s))});`
+      if (bridgeIn === wc && !wc.isDestroyed()) {
+        // The script is already in the page: send only the values (falls back to the full script if it went missing).
+        wc.executeJavaScript(`(() => { if (!window.__ytmdTheme) return false; ${calls} return true })()`, true)
+          .then((ok: unknown) => {
+            if (ok !== true && !stopped && bridgeIn === wc) {
+              bridgeIn = null
+              pushVars(wc)
+            }
+          })
+          .catch(() => undefined)
+        return
+      }
+      bridgeIn = wc
+      execInPage(wc, `(${themeBridge.toString()})(${classifyGuideEntry.toString()}); ${calls}`)
     }
 
-    const applyCustomCss = async (wc: WebContents): Promise<void> => {
-      if (customKey) await wc.removeInsertedCSS(customKey).catch(() => undefined)
-      customKey = null
-      const css = settings().customCss.trim()
-      if (css) customKey = await wc.insertCSS(css, { cssOrigin: 'user' }).catch(() => null)
+    const applyCustomCss = (wc: WebContents): Promise<void> => {
+      cssChain = cssChain.then(async () => {
+        if (stopped || wc.isDestroyed()) return
+        const css = settings().customCss.trim()
+        if (customKey && css === customText) return
+        if (customKey) await wc.removeInsertedCSS(customKey).catch(() => undefined)
+        customKey = null
+        customText = ''
+        if (!css || stopped) return
+        customKey = await wc.insertCSS(css, { cssOrigin: 'user' }).catch(() => null)
+        if (customKey) customText = css
+      })
+      return cssChain
     }
 
     const applyRenderers = (): void => {
@@ -117,13 +150,20 @@ export const appearancePlugin: PluginDefinition = {
       }
       if (art !== lastArt) return // a newer track already took over
       ambient = colors ?? ambient
-      applyAll()
+      // New colors change variables only: the custom CSS stays as it is.
+      applyRenderers()
+      const wc = windows.ytmContents()
+      if (wc) pushVars(wc)
     }
 
     const stopReady = whenYtmReady(windows, (wc) => {
       // Inserted CSS and the page script die with each full page load; re-apply everything.
       baseKey = null
-      customKey = null
+      bridgeIn = null
+      cssChain = cssChain.then(() => {
+        customKey = null
+        customText = ''
+      })
       void wc.insertCSS(buildBaseCss(), { cssOrigin: 'user' }).then((key) => {
         baseKey = key
         pushVars(wc)
@@ -258,9 +298,11 @@ export const appearancePlugin: PluginDefinition = {
     })
 
     return async () => {
+      stopped = true
       stopReady()
       unsubscribe()
       setRendererVars({}, windows)
+      await cssChain
       const wc = windows.ytmContents()
       if (wc && !wc.isDestroyed()) {
         if (baseKey) await wc.removeInsertedCSS(baseKey).catch(() => undefined)
