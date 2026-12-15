@@ -107,6 +107,7 @@ export function playerBarBridge(describe: (codecs: string) => string): void {
 
   const mount = (): void => {
     if (destroyed) return
+    guarded(attachWheel)
     guarded(() => {
       const host = doc.querySelector('ytmusic-player-bar .right-controls-buttons, ytmusic-miniplayer .ytMusicMiniPlayerRightSection')
       if (cfg.quickButtons && host && !group.isConnected) host.insertBefore(group, host.firstChild)
@@ -146,7 +147,24 @@ export function playerBarBridge(describe: (codecs: string) => string): void {
   const onBarDrag = (e: Event): void => {
     if (inDeadSpace(e)) e.preventDefault() // no text selection / drag ghost from the bar's blank space
   }
-  doc.addEventListener('wheel', onBarWheel, { capture: true, passive: false })
+  // The non-passive wheel listeners sit on the player bar itself (and on the volume card), not on the document: a
+  // non-passive document wheel listener makes every scroll anywhere in the page wait for the main thread.
+  // mount() (re)attaches them whenever YouTube Music inserts or replaces the bar.
+  let wheelBars: any[] = []
+  const WHEEL_OPTS = { capture: true, passive: false }
+  const attachWheel = (): void => {
+    const bars = Array.from(doc.querySelectorAll('ytmusic-player-bar'))
+    if (bars.length === wheelBars.length && bars.every((b, i) => b === wheelBars[i])) return
+    for (const bar of wheelBars) {
+      bar.removeEventListener('wheel', onBarWheel, true)
+      bar.removeEventListener('wheel', onVolWheel, true)
+    }
+    for (const bar of bars) {
+      bar.addEventListener('wheel', onBarWheel, WHEEL_OPTS)
+      bar.addEventListener('wheel', onVolWheel, WHEEL_OPTS)
+    }
+    wheelBars = bars
+  }
   doc.addEventListener('mousedown', onBarDrag, true)
   doc.addEventListener('dragstart', onBarDrag, true)
 
@@ -243,6 +261,7 @@ export function playerBarBridge(describe: (codecs: string) => string): void {
     })
     track.appendChild(range)
     pop.append(label, track)
+    pop.addEventListener('wheel', onVolWheel, WHEEL_OPTS)
     doc.body.appendChild(pop)
     volPop = pop
     volRange = range
@@ -351,7 +370,6 @@ export function playerBarBridge(describe: (codecs: string) => string): void {
   doc.addEventListener('keydown', onVolKey, true)
   doc.addEventListener('pointerup', onVolUp, true)
   doc.addEventListener('pointercancel', onVolUp, true)
-  doc.addEventListener('wheel', onVolWheel, { capture: true, passive: false })
   doc.addEventListener('volumechange', onVolChange, true)
 
   let lastQuality = 0
@@ -523,7 +541,6 @@ export function playerBarBridge(describe: (codecs: string) => string): void {
       for (const name of MEDIA_EVENTS) doc.removeEventListener(name, onMedia, true)
       if (retryTimer) w.clearTimeout(retryTimer)
       if (scheduled) w.clearTimeout(scheduled)
-      doc.removeEventListener('wheel', onBarWheel, true)
       doc.removeEventListener('mousedown', onBarDrag, true)
       doc.removeEventListener('dragstart', onBarDrag, true)
       doc.removeEventListener('mouseover', onVolOver, true)
@@ -532,7 +549,11 @@ export function playerBarBridge(describe: (codecs: string) => string): void {
       doc.removeEventListener('keydown', onVolKey, true)
       doc.removeEventListener('pointerup', onVolUp, true)
       doc.removeEventListener('pointercancel', onVolUp, true)
-      doc.removeEventListener('wheel', onVolWheel, true)
+      for (const bar of wheelBars) {
+        bar.removeEventListener('wheel', onBarWheel, true)
+        bar.removeEventListener('wheel', onVolWheel, true)
+      }
+      wheelBars = []
       doc.removeEventListener('volumechange', onVolChange, true)
       closeVol()
       if (volPop) volPop.remove()

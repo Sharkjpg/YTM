@@ -195,10 +195,30 @@ describe('player-bar surface gestures', () => {
     expect(wheel('#page')).toBe(true)
   })
 
+  it('keeps its non-passive wheel listeners off the document (page scrolling never waits for them)', () => {
+    ;(window as unknown as { __ytmdBar: { destroy(): void } }).__ytmdBar.destroy()
+    const add = vi.spyOn(document, 'addEventListener')
+    inject()
+    expect(add.mock.calls.filter((c) => c[0] === 'wheel')).toEqual([])
+    add.mockRestore()
+    expect(wheel('.middle-controls')).toBe(false)
+  })
+
+  it('follows a player bar that YouTube Music replaced', async () => {
+    const old = document.querySelector('ytmusic-player-bar')!
+    const fresh = old.cloneNode(true) as Element
+    fresh.querySelectorAll('.ytmd-bar-actions, .ytmd-quality').forEach((n) => n.remove())
+    old.replaceWith(fresh)
+    await vi.advanceTimersByTimeAsync(6_000) // the heartbeat re-mounts next to the new bar
+    expect(wheel('.middle-controls')).toBe(false)
+    expect(wheel('#page')).toBe(true)
+  })
+
   it('is removed again on destroy', () => {
     ;(window as unknown as { __ytmdBar: { destroy(): void } }).__ytmdBar.destroy()
     click('.left-controls')
     expect(reached).toEqual(['click'])
+    expect(wheel('.middle-controls')).toBe(true) // the bar's wheel listener went with it
   })
 })
 
