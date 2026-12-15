@@ -2,8 +2,9 @@ use crate::plugins;
 use crate::plugins::appearance::{apply_ytm_styles, get_appearance_vars};
 use crate::plugins::hotkeys::{self, HotkeyState};
 use crate::plugins::player_bar;
-use crate::plugins::sleep_timer::SleepTimerManager;
-use crate::plugins::stream_deck_api::{exec_ytm_command, StreamDeckServerState};
+use crate::plugins::equalizer;
+use crate::plugins::sleep_timer::{self, SleepMode, SleepTimerManager};
+use crate::plugins::stream_deck_api::{self, exec_ytm_command, StreamDeckServerState};
 use crate::plugins::updater::check_for_updates;
 use crate::settings::SettingsStore;
 use crate::state::{
@@ -13,7 +14,6 @@ use crate::state::{
 use crate::windows::{app_url, layout_children};
 use serde_json::json;
 use std::collections::HashMap;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_dialog::DialogExt;
@@ -202,20 +202,21 @@ pub fn player_command(app: AppHandle, ctx: State<BackendCtx>, name: String, arg:
 
 #[tauri::command]
 pub fn plugins_list(ctx: State<BackendCtx>) -> Vec<PluginInfo> {
-    let port = ctx
-        .settings
-        .get_plugin("stream-deck-api")
-        .settings
-        .and_then(|m| match m.get("port") {
-            Some(SettingValue::Number(n)) => Some(*n as u16),
-            _ => None,
-        })
-        .unwrap_or(26538);
-    let clients = ctx.sd_state.ws_clients.load(Ordering::Relaxed);
-    plugins::list_plugins(&ctx.settings, true, clients, port, &ctx.hotkeys.problems_json())
+    plugins_list_internal(&ctx)
 }
 
-/// Side effects of a plugin's enabled flag or settings changing (re-register hotkeys, refresh player-bar buttons).
+/// Pushes the current plugin list (settings and live status) to every window.
+pub fn emit_plugins_changed(app: &AppHandle) {
+    if let Some(ctx) = app.try_state::<BackendCtx>() {
+        let list = plugins_list_internal(&ctx);
+        let _ = app.emit("plugins:changed", &list);
+    }
+}
+
+const STYLE_PLUGINS: &[&str] = &["appearance", "enhancements", "playback-polish", "equalizer", "sound", "visualizer"];
+
+/// Side effects of a plugin's enabled flag or settings changing (re-register hotkeys, refresh player-bar buttons,
+/// restyle the page, reconnect Discord, restart the Stream Deck server).
 fn after_plugin_change(app: &AppHandle, ctx: &BackendCtx, id: &str) {
     if id == "lyrics" {
         ctx.shared.lyrics_changed.notify_one();
@@ -228,20 +229,69 @@ fn after_plugin_change(app: &AppHandle, ctx: &BackendCtx, id: &str) {
     if id == hotkeys::PLUGIN_ID {
         hotkeys::apply(app);
     }
+    if id == plugins::discord::PLUGIN_ID {
+        ctx.shared.discord_changed.notify_one();
+    }
+    if id == stream_deck_api::PLUGIN_ID {
+        ctx.sd_state.restart();
+    }
+    if id == sleep_timer::PLUGIN_ID && !plugin_enabled(&ctx.settings, id) {
+        ctx.sleep_timer.cancel();
+    }
     player_bar::apply(app, &ctx.settings);
+    if STYLE_PLUGINS.contains(&id) {
+        apply_ytm_styles(app, &ctx.settings);
+        let vars = get_appearance_vars(&ctx.settings);
+        let _ = app.emit("appearance:vars", vars);
+    }
+}
+
+fn plugin_enabled(settings: &SettingsStore, id: &str) -> bool {
+    let default = plugins::builtin_metas().into_iter().find(|m| m.id == id).is_some_and(|m| m.default_enabled);
+    settings.get_plugin(id).enabled.unwrap_or(default)
+}
+
+fn effective_plugin_settings(settings: &SettingsStore, id: &str) -> HashMap<String, SettingValue> {
+    plugins::effective_settings(settings)
+        .into_iter()
+        .find(|(pid, _, _)| pid == id)
+        .map(|(_, _, s)| s)
+        .unwrap_or_default()
+}
+
+fn set_enabled_internal(app: &AppHandle, ctx: &BackendCtx, id: &str, enabled: bool) {
+    if !plugins::plugin_exists(id) {
+        return;
+    }
+    ctx.settings.set_plugin(id, Some(enabled), None);
+    after_plugin_change(app, ctx, id);
+    emit_plugins_changed(app);
+}
+
+/// Validated settings change: unknown plugins/keys and wrongly typed values are dropped, masked secrets are
+/// never stored over the real value, and an equalizer preset change brings its bands along.
+fn set_settings_internal(app: &AppHandle, ctx: &BackendCtx, id: &str, patch: HashMap<String, SettingValue>) {
+    let Some(mut patch) = plugins::sanitize_patch(id, patch) else { return };
+    patch.retain(|k, v| {
+        let masked = matches!(v, SettingValue::String(s) if s.chars().all(|c| c == '\u{2022}') && !s.is_empty());
+        // The Stream Deck token only changes through "Regenerate token".
+        !(masked && ctx.settings.is_secret_key(id, k)) && !(id == stream_deck_api::PLUGIN_ID && k == "token")
+    });
+    if id == equalizer::PLUGIN_ID {
+        let current = effective_plugin_settings(&ctx.settings, id);
+        equalizer::adjust_patch(&current, &mut patch);
+    }
+    if patch.is_empty() {
+        return;
+    }
+    ctx.settings.set_plugin(id, None, Some(patch));
+    after_plugin_change(app, ctx, id);
+    emit_plugins_changed(app);
 }
 
 #[tauri::command]
 pub fn plugins_set_enabled(app: AppHandle, ctx: State<BackendCtx>, id: String, enabled: bool) {
-    ctx.settings.set_plugin(&id, Some(enabled), None);
-    after_plugin_change(&app, &ctx, &id);
-    if id == "appearance" || id == "enhancements" || id == "playback-polish" || id == "equalizer" || id == "sound" || id == "visualizer" {
-        apply_ytm_styles(&app, &ctx.settings);
-        let vars = get_appearance_vars(&ctx.settings);
-        let _ = app.emit("appearance:vars", vars);
-    }
-    let list = plugins_list_internal(&ctx);
-    let _ = app.emit("plugins:changed", &list);
+    set_enabled_internal(&app, &ctx, &id, enabled);
 }
 
 #[tauri::command]
@@ -251,50 +301,115 @@ pub fn plugins_set_settings(
     id: String,
     patch: HashMap<String, SettingValue>,
 ) {
-    ctx.settings.set_plugin(&id, None, Some(patch));
-    after_plugin_change(&app, &ctx, &id);
-    if id == "appearance" || id == "enhancements" || id == "playback-polish" || id == "equalizer" || id == "sound" || id == "visualizer" {
-        apply_ytm_styles(&app, &ctx.settings);
-        let vars = get_appearance_vars(&ctx.settings);
-        let _ = app.emit("appearance:vars", vars);
-    }
-    let list = plugins_list_internal(&ctx);
-    let _ = app.emit("plugins:changed", &list);
+    set_settings_internal(&app, &ctx, &id, patch);
 }
 
 fn plugins_list_internal(ctx: &BackendCtx) -> Vec<PluginInfo> {
-    let port = ctx
-        .settings
-        .get_plugin("stream-deck-api")
-        .settings
-        .and_then(|m| match m.get("port") {
-            Some(SettingValue::Number(n)) => Some(*n as u16),
-            _ => None,
-        })
-        .unwrap_or(26538);
-    let clients = ctx.sd_state.ws_clients.load(Ordering::Relaxed);
-    plugins::list_plugins(&ctx.settings, true, clients, port, &ctx.hotkeys.problems_json())
+    let status_of = |id: &str| -> HashMap<String, SettingValue> {
+        match id {
+            stream_deck_api::PLUGIN_ID => ctx.sd_state.status_map(),
+            sleep_timer::PLUGIN_ID => ctx.sleep_timer.status().to_map(),
+            hotkeys::PLUGIN_ID => HashMap::from([(
+                "problems".to_string(),
+                SettingValue::String(ctx.hotkeys.problems_json()),
+            )]),
+            _ => HashMap::new(),
+        }
+    };
+    plugins::list_plugins(&ctx.settings, true, &status_of)
 }
 
-#[tauri::command]
-pub fn plugins_run_action(app: AppHandle, ctx: State<BackendCtx>, id: String, action_id: String) {
-    if id == "lyrics" {
-        ctx.shared.lyrics_changed.notify_one();
+fn start_sleep_timer(ctx: &BackendCtx, value: &str) -> bool {
+    if !plugin_enabled(&ctx.settings, sleep_timer::PLUGIN_ID) {
+        return false;
     }
-    if id == "mini-player" {
-        if let Some(mini) = app.get_webview_window("mini") {
-            let _ = mini.set_always_on_top(mini_pinned(&ctx.settings));
+    let s = effective_plugin_settings(&ctx.settings, sleep_timer::PLUGIN_ID);
+    let custom = match s.get("customMinutes") {
+        Some(SettingValue::Number(n)) => *n,
+        _ => 45.0,
+    };
+    match SleepMode::parse(value, custom) {
+        Some(mode) => {
+            ctx.sleep_timer.start(mode);
+            true
         }
+        None => false,
     }
-    if id == hotkeys::PLUGIN_ID {
-        match action_id.as_str() {
-            "suspend" => hotkeys::suspend(&app),
-            "resume" => hotkeys::resume(&app),
-            _ => return,
+}
+
+#[tauri::command(async)]
+pub fn plugins_run_action(app: AppHandle, ctx: State<BackendCtx>, id: String, action_id: String) -> Result<(), String> {
+    match (id.as_str(), action_id.as_str()) {
+        (hotkeys::PLUGIN_ID, "suspend") => hotkeys::suspend(&app),
+        (hotkeys::PLUGIN_ID, "resume") => hotkeys::resume(&app),
+        (sleep_timer::PLUGIN_ID, "start") => {
+            let s = effective_plugin_settings(&ctx.settings, sleep_timer::PLUGIN_ID);
+            let duration = match s.get("duration") {
+                Some(SettingValue::String(d)) => d.clone(),
+                _ => "30".into(),
+            };
+            start_sleep_timer(&ctx, &duration);
         }
-        let list = plugins_list_internal(&ctx);
-        let _ = app.emit("plugins:changed", &list);
+        (sleep_timer::PLUGIN_ID, "cancel") => ctx.sleep_timer.cancel(),
+        (stream_deck_api::PLUGIN_ID, "connect") => ctx.sd_state.arm(),
+        (stream_deck_api::PLUGIN_ID, "regenerate") => ctx.sd_state.regenerate(),
+        (stream_deck_api::PLUGIN_ID, "download-plugin") => {
+            return open::that(stream_deck_api::PLUGIN_DOWNLOAD_URL).map_err(|e| e.to_string());
+        }
+        _ => return Ok(()),
     }
+    emit_plugins_changed(&app);
+    Ok(())
+}
+
+/// Runs a whitelisted command id from the Stream Deck `/command` route (the Electron command registry's ids).
+/// Returns false when the command does not exist or its plugin is off.
+pub fn run_app_command(app: &AppHandle, id: &str) -> bool {
+    let Some(ctx) = app.try_state::<BackendCtx>() else { return false };
+    if let Some(preset) = id.strip_prefix("eq:preset:") {
+        if !plugin_enabled(&ctx.settings, equalizer::PLUGIN_ID) || equalizer::preset(preset).is_none() {
+            return false;
+        }
+        set_settings_internal(app, &ctx, equalizer::PLUGIN_ID, HashMap::from([("preset".into(), SettingValue::String(preset.into()))]));
+        return true;
+    }
+    if let Some(preset) = id.strip_prefix("eq:toggle:") {
+        let Some(p) = equalizer::preset(preset) else { return false };
+        let current = effective_plugin_settings(&ctx.settings, equalizer::PLUGIN_ID);
+        let active = plugin_enabled(&ctx.settings, equalizer::PLUGIN_ID)
+            && matches!(current.get("preset"), Some(SettingValue::String(s)) if s == p.id);
+        if active {
+            // Pressing the active preset again switches the EQ off.
+            set_enabled_internal(app, &ctx, equalizer::PLUGIN_ID, false);
+        } else {
+            set_enabled_internal(app, &ctx, equalizer::PLUGIN_ID, true);
+            set_settings_internal(app, &ctx, equalizer::PLUGIN_ID, HashMap::from([("preset".into(), SettingValue::String(p.id.into()))]));
+        }
+        return true;
+    }
+    if let Some(value) = id.strip_prefix("sleep:start:") {
+        return start_sleep_timer(&ctx, value);
+    }
+    if let Some(value) = id.strip_prefix("sleep:toggle:") {
+        if ctx.sleep_timer.is_active() {
+            ctx.sleep_timer.cancel();
+            return true;
+        }
+        return start_sleep_timer(&ctx, value);
+    }
+    match id {
+        "sleep:cancel" => {
+            if !plugin_enabled(&ctx.settings, sleep_timer::PLUGIN_ID) {
+                return false;
+            }
+            ctx.sleep_timer.cancel();
+        }
+        "app:mini-player" => win_toggle_mini(app.clone(), ctx),
+        "playback:shuffle" => exec_ytm_command(app, json!({ "type": "shuffle" })),
+        "playback:repeat" => exec_ytm_command(app, json!({ "type": "repeat" })),
+        _ => return false,
+    }
+    true
 }
 
 #[tauri::command]
@@ -370,9 +485,9 @@ pub fn account_import_cookies(_text: String) -> CookieImportResult {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn backup_export(app: AppHandle, ctx: State<BackendCtx>) -> String {
-    let Ok(json) = ctx.settings.export_json() else {
+    let Ok(json) = ctx.settings.export_json(&plugins::effective_settings(&ctx.settings)) else {
         return "Failed to serialize settings.".to_string();
     };
     if let Some(path) = app
@@ -383,39 +498,47 @@ pub fn backup_export(app: AppHandle, ctx: State<BackendCtx>) -> String {
         .blocking_save_file()
     {
         if let Some(p) = path.as_path() {
-            if std::fs::write(p, json).is_ok() {
-                return format!("Exported settings to {}", p.display());
-            }
+            return match std::fs::write(p, json) {
+                Ok(()) => format!("Exported settings to {}", p.display()),
+                Err(e) => format!("Could not write {}: {e}", p.display()),
+            };
         }
     }
     "Export cancelled.".to_string()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn backup_import(app: AppHandle, ctx: State<BackendCtx>) -> String {
-    if let Some(path) = app
-        .dialog()
-        .file()
-        .add_filter("JSON", &["json"])
-        .blocking_pick_file()
-    {
-        if let Some(p) = path.as_path() {
-            if let Ok(raw) = std::fs::read_to_string(p) {
-                match ctx.settings.import_json(&raw) {
-                    Ok(()) => {
-                        ctx.shared.lyrics_changed.notify_one();
-                        hotkeys::apply(&app);
-                        player_bar::apply(&app, &ctx.settings);
-                        let list = plugins_list_internal(&ctx);
-                        let _ = app.emit("plugins:changed", &list);
-                        return "Settings imported successfully.".to_string();
-                    }
-                    Err(e) => return e,
-                }
+    let Some(path) = app.dialog().file().add_filter("JSON", &["json"]).blocking_pick_file() else {
+        return "Import cancelled.".to_string();
+    };
+    let Some(p) = path.as_path() else {
+        return "Import cancelled.".to_string();
+    };
+    let raw = match std::fs::metadata(p) {
+        Ok(m) if m.len() > 4 * 1024 * 1024 => return "The file is too large to be a settings backup.".to_string(),
+        _ => match std::fs::read_to_string(p) {
+            Ok(raw) => raw,
+            Err(e) => return format!("Could not read the file: {e}"),
+        },
+    };
+    match ctx.settings.import_json(&raw, plugins::sanitize_patch) {
+        Ok(count) => {
+            ctx.shared.lyrics_changed.notify_one();
+            ctx.shared.discord_changed.notify_one();
+            ctx.sd_state.restart();
+            if !plugin_enabled(&ctx.settings, sleep_timer::PLUGIN_ID) {
+                ctx.sleep_timer.cancel();
             }
+            hotkeys::apply(&app);
+            player_bar::apply(&app, &ctx.settings);
+            apply_ytm_styles(&app, &ctx.settings);
+            let _ = app.emit("appearance:vars", get_appearance_vars(&ctx.settings));
+            emit_plugins_changed(&app);
+            format!("Settings imported ({count} values).")
         }
+        Err(e) => e,
     }
-    "Import cancelled.".to_string()
 }
 
 #[tauri::command]
@@ -514,7 +637,9 @@ pub fn palette_run(app: AppHandle, ctx: State<BackendCtx>, id: String, _arg: Opt
         "app:lyrics" => lyrics_toggle(app.clone(), ctx.clone()),
         "app:mini-player" => win_toggle_mini(app.clone(), ctx.clone()),
         "app:settings" => win_open_settings(app.clone(), ctx.clone(), None),
-        "sleep:30" => ctx.sleep_timer.start(app.clone(), 30),
+        "sleep:30" => {
+            start_sleep_timer(&ctx, "30");
+        }
         "sleep:cancel" => ctx.sleep_timer.cancel(),
         _ => {}
     }

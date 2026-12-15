@@ -10,25 +10,23 @@ use plugins::lyrics::spawn_lyrics_worker;
 use plugins::scrobbler::spawn_scrobbler_worker;
 use plugins::sleep_timer::SleepTimerManager;
 use plugins::sponsorblock::spawn_sponsorblock_worker;
-use plugins::stream_deck_api::{spawn_server, StreamDeckServerState};
+use plugins::stream_deck_api::StreamDeckServerState;
 use settings::SettingsStore;
-use state::{AppSharedState, SettingValue};
-use std::sync::atomic::AtomicUsize;
+use state::AppSharedState;
 use std::sync::Arc;
 use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // Set WebView2 / Chromium flags before any WebView2 environment is created:
-    // - Cap V8 heap to prevent long-session RAM bloat
-    // - Enable Chromium MemorySaver & hardware video decode
-    // - Cap disk/media caches
+    // Set WebView2 / Chromium flags before any WebView2 environment is created: hardware video decode and
+    // capped disk/media caches. (No V8 heap cap: a hard limit turns a long session's growth into a renderer
+    // crash rather than less memory. MemorySaver only discards background browser tabs, which WebView2 lacks.)
     #[cfg(windows)]
     {
         if std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_none() {
             std::env::set_var(
                 "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-                "--enable-features=MemorySaver --enable-accelerated-video-decode --js-flags=--max-old-space-size=256 --disk-cache-size=52428800 --media-cache-size=52428800",
+                "--enable-accelerated-video-decode --disk-cache-size=52428800 --media-cache-size=52428800",
             );
         }
     }
@@ -43,7 +41,6 @@ pub fn run() {
                 .build(),
         )
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_shell::init())
         .setup(|app| {
             let data_dir = app
                 .path()
@@ -56,14 +53,8 @@ pub fn run() {
                 plugins::collect_secret_keys(),
             ));
             let shared = Arc::new(AppSharedState::new());
-            let sleep_timer = Arc::new(SleepTimerManager::new());
-
-            let sd_state = Arc::new(StreamDeckServerState {
-                shared: shared.clone(),
-                settings: settings.clone(),
-                app: app.handle().clone(),
-                ws_clients: AtomicUsize::new(0),
-            });
+            let sleep_timer = SleepTimerManager::new(app.handle().clone(), shared.clone());
+            let sd_state = StreamDeckServerState::new(shared.clone(), settings.clone(), app.handle().clone());
 
             let ctx = BackendCtx {
                 shared: shared.clone(),
@@ -83,19 +74,8 @@ pub fn run() {
             )?;
             windows::setup_tray(app.handle())?;
 
-            // Start Stream Deck API server if enabled
-            let sd_rec = settings.get_plugin("stream-deck-api");
-            if sd_rec.enabled.unwrap_or(true) {
-                let port = sd_rec
-                    .settings
-                    .as_ref()
-                    .and_then(|m| match m.get("port") {
-                        Some(SettingValue::Number(n)) => Some(*n as u16),
-                        _ => None,
-                    })
-                    .unwrap_or(26538);
-                spawn_server(sd_state, port);
-            }
+            // Stream Deck API server (when enabled); restarted whenever its settings change.
+            sd_state.restart();
 
             // Start background plugin workers
             spawn_discord_worker(shared.clone(), settings.clone());
@@ -156,8 +136,18 @@ pub fn run() {
             commands::updates_install,
             commands::updates_open_installer,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| match event {
+            tauri::RunEvent::ExitRequested { .. } => windows::save_main_window_state(app),
+            tauri::RunEvent::Exit => {
+                // Settings are written debounced on a background thread: write what is pending now.
+                if let Some(ctx) = app.try_state::<BackendCtx>() {
+                    ctx.settings.flush_now();
+                }
+            }
+            _ => {}
+        });
 }
 
 // Tauri links the Common Controls v6 manifest to binaries, but not the lib test harness.

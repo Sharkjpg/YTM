@@ -1,3 +1,4 @@
+use crate::plugins::equalizer;
 use crate::settings::SettingsStore;
 use crate::state::SettingValue;
 use std::collections::HashMap;
@@ -115,14 +116,13 @@ fn num_val(map: &HashMap<String, SettingValue>, key: &str, default: f64) -> f64 
     }
 }
 
+/// "#rrggbb" to rgba(); anything else (including a user-typed accent with non-ASCII characters, which must not
+/// be sliced at byte offsets) falls back to the default accent.
 fn hex_rgba(hex: &str, alpha: f64) -> String {
     let h = hex.trim().trim_start_matches('#');
-    if h.len() == 6 {
-        if let (Ok(r), Ok(g), Ok(b)) = (
-            u8::from_str_radix(&h[0..2], 16),
-            u8::from_str_radix(&h[2..4], 16),
-            u8::from_str_radix(&h[4..6], 16),
-        ) {
+    let channel = |range: std::ops::Range<usize>| h.get(range).and_then(|c| u8::from_str_radix(c, 16).ok());
+    if h.len() == 6 && h.is_ascii() {
+        if let (Some(r), Some(g), Some(b)) = (channel(0..2), channel(2..4), channel(4..6)) {
             return format!("rgba({r},{g},{b},{:.3})", alpha);
         }
     }
@@ -226,23 +226,19 @@ pub fn apply_ytm_styles(app: &AppHandle, settings: &SettingsStore) {
     let pp_map = pp.settings.unwrap_or_default();
     let low_video_ram = pp_enabled && matches!(pp_map.get("lowVideoRam"), None | Some(SettingValue::Bool(true)));
     let force_audio = pp_enabled && matches!(pp_map.get("forceAudioOnly"), Some(SettingValue::Bool(true)));
+    // "Dismiss 'Are you still there?'" (Playback polish, on by default): the bridge only clicks the prompt away when asked.
+    let dismiss_idle = pp_enabled && !matches!(pp_map.get("dismissIdlePrompt"), Some(SettingValue::Bool(false)));
     let vm_js = format!(
-        "window.__ytmdSetVideoMode && window.__ytmdSetVideoMode({{ lowVideoRam: {}, forceAudioOnly: {} }});",
-        low_video_ram, force_audio
+        "window.__ytmdSetVideoMode && window.__ytmdSetVideoMode({{ lowVideoRam: {}, forceAudioOnly: {}, dismissIdlePrompt: {} }});",
+        low_video_ram, force_audio, dismiss_idle
     );
     let _ = wv.eval(&vm_js);
 
     // Sync audio-graph (equalizer + normalization + speed + visualizer)
-    let eq = settings.get_plugin("equalizer");
+    let eq = settings.get_plugin(equalizer::PLUGIN_ID);
     let eq_enabled = eq.enabled.unwrap_or(false);
-    let eq_preset = eq
-        .settings
-        .as_ref()
-        .and_then(|m| match m.get("preset") {
-            Some(SettingValue::String(s)) => Some(s.as_str()),
-            _ => None,
-        })
-        .unwrap_or("flat");
+    let eq_values = equalizer::values(&eq.settings.unwrap_or_default());
+    let gains = eq_values.gains.iter().map(|g| format!("{g}")).collect::<Vec<_>>().join(",");
     let snd = settings.get_plugin("sound");
     let snd_enabled = snd.enabled.unwrap_or(false);
     let speed = if snd_enabled {
@@ -264,12 +260,33 @@ pub fn apply_ytm_styles(app: &AppHandle, settings: &SettingsStore) {
         );
     let viz_enabled = settings.get_plugin("visualizer").enabled.unwrap_or(false);
     let ag_js = format!(
-        "window.__ytmdSetAudio && window.__ytmdSetAudio({{ eqEnabled: {}, eqPreset: {}, speed: {}, vizEnabled: {}, normalize: {} }});",
+        "window.__ytmdSetAudio && window.__ytmdSetAudio({{ eqEnabled: {}, eqPreset: {}, gains: [{}], bassBoost: {}, boost: {}, speed: {}, vizEnabled: {}, normalize: {} }});",
         eq_enabled,
-        serde_json::to_string(eq_preset).unwrap_or_else(|_| "\"flat\"".to_string()),
+        serde_json::to_string(&eq_values.preset).unwrap_or_else(|_| "\"flat\"".to_string()),
+        gains,
+        eq_values.bass_boost,
+        eq_values.boost,
         speed,
         viz_enabled,
         normalize
     );
     let _ = wv.eval(&ag_js);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hex_rgba_parses_hex_and_never_panics_on_other_input() {
+        assert_eq!(hex_rgba("#ff8000", 0.5), "rgba(255,128,0,0.500)");
+        assert_eq!(hex_rgba(" 00ff00 ", 1.0), "rgba(0,255,0,1.000)");
+        let fallback = "rgba(255,61,90,0.350)";
+        assert_eq!(hex_rgba("#zzzzzz", 0.35), fallback);
+        assert_eq!(hex_rgba("#ff0", 0.35), fallback);
+        // Six bytes that are not six characters: slicing them at byte offsets used to panic.
+        assert_eq!(hex_rgba("#0\u{e9}000", 0.35), fallback);
+        assert_eq!(hex_rgba("#\u{1F600}00", 0.35), fallback);
+        assert_eq!(hex_rgba("ab\u{e9}cd", 0.35), fallback);
+    }
 }

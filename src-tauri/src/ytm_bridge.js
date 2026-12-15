@@ -249,59 +249,25 @@
     }
   };
 
-  const hookedVideos = new WeakSet();
-  const hookVideo = () => {
-    const v = getVideo();
-    if (!v || hookedVideos.has(v)) return;
-    hookedVideos.add(v);
-    for (const ev of ['play', 'pause', 'ended', 'loadedmetadata', 'durationchange', 'volumechange', 'seeked']) {
-      v.addEventListener(ev, () => pushState(true), { passive: true });
+  // Media events do not bubble, but one capturing listener on the document sees every <video>, including one
+  // YouTube Music swaps in later: no per-element hooking and no polling for a new element.
+  const isVideoEvent = (e) => e.target instanceof HTMLVideoElement;
+  for (const ev of ['play', 'pause', 'ended', 'loadedmetadata', 'durationchange', 'volumechange', 'seeked']) {
+    document.addEventListener(ev, (e) => { if (isVideoEvent(e)) pushState(true); }, { capture: true, passive: true });
+  }
+  let lastTimePush = 0;
+  document.addEventListener('timeupdate', (e) => {
+    if (!isVideoEvent(e)) return;
+    const now = Date.now();
+    if (now - lastTimePush >= 900) {
+      lastTimePush = now;
+      pushState(false);
     }
-    // Lightweight timeupdate throttle (every ~1s)
-    let lastTimePush = 0;
-    v.addEventListener('timeupdate', () => {
-      const now = Date.now();
-      if (now - lastTimePush >= 900) {
-        lastTimePush = now;
-        pushState(false);
-      }
-    }, { passive: true });
-    pushState(true);
-  };
-
-  // Observe editing focus
-  const checkEditing = () => {
-    const el = document.activeElement;
-    const isEd = Boolean(
-      el &&
-        (el.tagName === 'INPUT' ||
-          el.tagName === 'TEXTAREA' ||
-          el.isContentEditable)
-    );
-    post('editing', isEd);
-  };
-  document.addEventListener('focusin', checkEditing, true);
-  document.addEventListener('focusout', checkEditing, true);
-
-  // Periodic re-hook & nav check (cheap, 1.5s)
-  let lastCanBack = false;
-  setInterval(() => {
-    hookVideo();
-    if (policy !== 'tray-paused' || getVideo()?.paused === false) pushState(false);
-    const canBack = window.history.length > 1;
-    if (canBack !== lastCanBack) {
-      lastCanBack = canBack;
-      post('nav', { canGoBack: canBack, canGoForward: false });
-    }
-  }, 1500);
+  }, { capture: true, passive: true });
 
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => {
-      hookVideo();
-      pushState(true);
-    });
+    document.addEventListener('DOMContentLoaded', () => pushState(true));
   } else {
-    hookVideo();
     pushState(true);
   }
 
@@ -393,7 +359,7 @@
   };
 
   let lowPower = false;
-  let videoMode = { lowVideoRam: true, forceAudioOnly: false };
+  let videoMode = { lowVideoRam: true, forceAudioOnly: false, dismissIdlePrompt: true };
 
   let appliedQuality;
   const applyVideoOptimizations = () => {
@@ -432,6 +398,7 @@
     }
   };
 
+
   window.__ytmdSetLowPower = (low) => {
     lowPower = Boolean(low);
     applyVideoOptimizations();
@@ -441,7 +408,8 @@
     if (opts && typeof opts === 'object') {
       videoMode = {
         lowVideoRam: opts.lowVideoRam !== false,
-        forceAudioOnly: Boolean(opts.forceAudioOnly)
+        forceAudioOnly: Boolean(opts.forceAudioOnly),
+        dismissIdlePrompt: opts.dismissIdlePrompt !== false
       };
       applyVideoOptimizations();
     }
@@ -451,33 +419,77 @@
     policy = next;
     window.__ytmdSetLowPower(next !== 'foreground');
     if (next === 'foreground') pushState(false);
+    syncScheduler();
   };
 
-  setInterval(() => {
-    if (policy !== 'tray-paused') applyVideoOptimizations();
-  }, 3000);
-
-  // ---- Audio Graph (10-band EQ + Playback Speed + 32-band Visualizer)
-  const EQ_FREQS = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+  // ---- Audio Graph (10-band EQ + bass shelf + volume booster + loudness normalizer + speed + 32-band visualizer).
+  // Same graph as src/plugins/audio-graph/inject.ts:
+  //   source -> unvolume -> bass shelf -> 10 bands -> preamp -> track gain -> normalizer -> limiter -> volume -> analyser -> destination
+  // An element can only ever have one MediaElementSource, so "off" re-routes instead of tearing down: with neither the
+  // equalizer nor the normalizer in use the source goes straight to the destination (through the analyser alone
+  // while the visualizer needs it), so a flat EQ costs no DSP.
+  const EQ_FREQS = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+  // Fallback when the app sends no gains (keep in sync with src/plugins/equalizer/presets.ts and plugins/equalizer.rs).
   const EQ_PRESETS = {
-    flat: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-    bass: [6, 5, 4, 2, 0, 0, 0, 0, 0, 0],
-    vocal: [-2, -1, 0, 2, 4, 4, 3, 1, 0, -1],
-    electronic: [5, 4, 1, 0, -1, 1, 2, 4, 5, 4],
-    rock: [4, 3, 1, -1, -1, 1, 3, 4, 4, 3]
+    flat: { bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], bass: 0 },
+    'bass-boost': { bands: [6, 5, 4, 2, 0, 0, 0, 0, 0, 0], bass: 6 },
+    electronic: { bands: [6, 5, 2, 0, -2, 1, 1, 3, 4, 5], bass: 4 },
+    'hip-hop': { bands: [5, 5, 3, 1, -1, -1, 1, 1, 2, 2], bass: 4 },
+    vocal: { bands: [-2, -2, -1, 1, 3, 4, 3, 1, 0, -1], bass: 0 },
+    'late-night': { bands: [-2, -1, 0, 1, 1, 0, -1, -2, -3, -4], bass: 0 },
+    'treble-boost': { bands: [0, 0, 0, 0, 0, 1, 3, 5, 6, 7], bass: 0 },
+    rock: { bands: [5, 4, 2, -1, -2, -1, 2, 4, 5, 5], bass: 2 },
+    loudness: { bands: [6, 4, 0, 0, -1, 0, -1, 0, 3, 5], bass: 3 }
   };
+  EQ_PRESETS.bass = EQ_PRESETS['bass-boost'];
   let audioCtx = null;
-  let audioVideo = null;
-  let eqFilters = [];
+  let audioVideo = null; // the <video> the graph is fed from
+  let source = null;
+  const sources = new WeakMap();
+  let bands = [];
+  let bass = null;
+  let pre = null;
   let analyser = null;
   let unvolume = null;
   let trackGain = null;
   let comp = null;
+  let limiter = null;
   let outVolume = null;
+  let route = '';
   let trackGainDb = 0;
   let vizTimer = null;
   let vizDemand = false;
-  let audioConfig = { eqEnabled: false, eqPreset: 'flat', speed: 1.0, vizEnabled: false, normalize: false };
+  let suspendTimer = 0;
+  let audioConfig = { eqEnabled: false, eqPreset: 'flat', gains: null, bassBoost: null, boost: 100, speed: 1.0, vizEnabled: false, normalize: false };
+
+  const num = (v, d) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : d;
+  };
+  const eqValues = () => {
+    const preset = EQ_PRESETS[audioConfig.eqPreset] || EQ_PRESETS.flat;
+    const gains = Array.isArray(audioConfig.gains) ? EQ_FREQS.map((_, i) => num(audioConfig.gains[i], 0)) : preset.bands;
+    const bassBoost = audioConfig.bassBoost === null || audioConfig.bassBoost === undefined ? preset.bass : num(audioConfig.bassBoost, 0);
+    return { gains, bassBoost, boost: num(audioConfig.boost, 100) };
+  };
+  /** A flat equalizer with no bass and no booster changes nothing, so it does not justify any processing. */
+  const eqActive = () => {
+    if (!audioConfig.eqEnabled) return false;
+    const v = eqValues();
+    return v.bassBoost !== 0 || v.boost !== 100 || v.gains.some((g) => g !== 0);
+  };
+  const processing = () => eqActive() || !!audioConfig.normalize;
+  const vizWanted = () => vizDemand && !!audioConfig.vizEnabled;
+
+  const setParam = (p, value, tc) => {
+    if (!p) return;
+    try {
+      if (tc && audioCtx && typeof p.setTargetAtTime === 'function') p.setTargetAtTime(value, audioCtx.currentTime, tc);
+      else p.value = value;
+    } catch (_) {
+      p.value = value;
+    }
+  };
 
   // YouTube applies its volume slider to the <video>, i.e. BEFORE this graph. `unvolume` cancels it on the way in and
   // `outVolume` re-applies it after all dynamics, so the normalizer never compresses the slider away (keep in sync with
@@ -516,85 +528,184 @@
     const lkfs = on ? readTrackLoudness() : null;
     trackGainDb = lkfs === null ? 0 : Math.min(6, Math.max(-15, TARGET_LKFS - lkfs));
     if (!audioCtx || !trackGain || !comp) return;
+    setParam(trackGain.gain, Math.pow(10, trackGainDb / 20), 0.05);
+    setParam(comp.threshold, on ? -16 : 0, 0.05);
+    setParam(comp.knee, on ? 10 : 0, 0.05);
+    setParam(comp.ratio, on ? 2.5 : 1, 0.05);
+    setParam(comp.attack, on ? 0.01 : 0.003, 0.05);
+    setParam(comp.release, on ? 0.3 : 0.25, 0.05);
+  };
+
+  const applyEq = () => {
+    if (!audioCtx || !pre || !bass) return;
+    const on = !!audioConfig.eqEnabled;
+    const v = eqValues();
+    bands.forEach((b, i) => setParam(b.gain, on ? Math.max(-12, Math.min(12, v.gains[i] || 0)) : 0, 0.02));
+    setParam(bass.gain, on ? Math.max(0, Math.min(12, v.bassBoost)) : 0, 0.02);
+    // The booster is caught by the limiter after the dynamics; never below 10 %.
+    setParam(pre.gain, on ? Math.max(0.1, Math.min(3, v.boost / 100)) : 1, 0.02);
+  };
+
+  const disconnect = (n) => {
     try {
-      const t = audioCtx.currentTime;
-      trackGain.gain.setTargetAtTime(Math.pow(10, trackGainDb / 20), t, 0.05);
-      comp.threshold.setTargetAtTime(on ? -16 : 0, t, 0.05);
-      comp.knee.setTargetAtTime(on ? 10 : 0, t, 0.05);
-      comp.ratio.setTargetAtTime(on ? 2.5 : 1, t, 0.05);
-      comp.attack.setTargetAtTime(on ? 0.01 : 0.003, t, 0.05);
-      comp.release.setTargetAtTime(on ? 0.3 : 0.25, t, 0.05);
+      if (n && typeof n.disconnect === 'function') n.disconnect();
     } catch (_) {}
   };
-  for (const name of ['loadedmetadata', 'durationchange', 'playing']) {
-    document.addEventListener(name, (e) => { if (e.target instanceof HTMLVideoElement && audioConfig.normalize) applyDynamics(); }, true);
-  }
+  const chainNodes = () => [unvolume, bass, ...bands, pre, trackGain, comp, limiter, outVolume];
+
+  /** Connects the source along the route the current settings need: full processing, analyser only, or direct. */
+  const rewire = () => {
+    if (!audioCtx || !source) return;
+    const next = processing() ? 'full' : vizWanted() ? 'viz' : 'direct';
+    if (next === route) return;
+    route = next;
+    disconnect(source);
+    for (const n of chainNodes()) disconnect(n);
+    disconnect(analyser);
+    const path = next === 'full' ? [...chainNodes(), analyser] : next === 'viz' ? [analyser] : [];
+    let prev = source;
+    for (const n of path) {
+      prev.connect(n);
+      prev = n;
+    }
+    prev.connect(audioCtx.destination);
+    applyVolume();
+  };
+
+  const buildGraph = (v) => {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return false;
+      audioCtx = new AC();
+      unvolume = audioCtx.createGain();
+      bass = audioCtx.createBiquadFilter();
+      bass.type = 'lowshelf';
+      bass.frequency.value = 90;
+      bands = EQ_FREQS.map((freq, i) => {
+        const f = audioCtx.createBiquadFilter();
+        f.type = i === 0 ? 'lowshelf' : i === EQ_FREQS.length - 1 ? 'highshelf' : 'peaking';
+        f.frequency.value = freq;
+        f.Q.value = 1.1;
+        f.gain.value = 0;
+        return f;
+      });
+      pre = audioCtx.createGain();
+      trackGain = audioCtx.createGain();
+      comp = audioCtx.createDynamicsCompressor();
+      limiter = audioCtx.createDynamicsCompressor();
+      limiter.threshold.value = -1;
+      limiter.knee.value = 0;
+      limiter.ratio.value = 20;
+      limiter.attack.value = 0.003;
+      limiter.release.value = 0.1;
+      outVolume = audioCtx.createGain();
+      analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 128;
+      return bindVideo(v);
+    } catch (_) {
+      return false;
+    }
+  };
+
+  /** Feeds the graph from `v` (YouTube Music can replace its <video>): each element gets its one source, once. */
+  const bindVideo = (v) => {
+    try {
+      let src = sources.get(v);
+      if (!src) {
+        src = audioCtx.createMediaElementSource(v);
+        sources.set(v, src);
+      }
+      if (source && source !== src) disconnect(source);
+      source = src;
+      audioVideo = v;
+      route = '';
+      rewire();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  };
+
+  const isPlaying = () => {
+    const v = audioVideo && audioVideo.isConnected ? audioVideo : getVideo();
+    return !!v && !v.paused && !v.ended;
+  };
+  const resumeAudio = () => {
+    if (suspendTimer) {
+      clearTimeout(suspendTimer);
+      suspendTimer = 0;
+    }
+    if (audioCtx && audioCtx.state === 'suspended' && typeof audioCtx.resume === 'function') audioCtx.resume().catch(() => {});
+  };
+
+  const applySpeed = () => {
+    const v = getVideo();
+    const speed = num(audioConfig.speed, 1) || 1;
+    if (v && v.playbackRate !== speed) v.playbackRate = speed;
+  };
 
   const ensureAudioGraph = () => {
     const v = getVideo();
     if (!v) return;
-    if (audioConfig.speed && v.playbackRate !== audioConfig.speed) {
-      v.playbackRate = audioConfig.speed;
-    }
-    if (!audioConfig.eqEnabled && !audioConfig.normalize && !(vizDemand && audioConfig.vizEnabled)) return;
+    applySpeed();
     if (!audioCtx) {
-      try {
-        const AC = window.AudioContext || window.webkitAudioContext;
-        if (!AC) return;
-        audioCtx = new AC();
-        const src = audioCtx.createMediaElementSource(v);
-        audioVideo = v;
-        unvolume = audioCtx.createGain();
-        src.connect(unvolume);
-        let prev = unvolume;
-        eqFilters = EQ_FREQS.map((freq) => {
-          const f = audioCtx.createBiquadFilter();
-          f.type = 'peaking';
-          f.frequency.value = freq;
-          f.Q.value = 1.4;
-          f.gain.value = 0;
-          prev.connect(f);
-          prev = f;
-          return f;
-        });
-        trackGain = audioCtx.createGain();
-        comp = audioCtx.createDynamicsCompressor();
-        const limiter = audioCtx.createDynamicsCompressor();
-        limiter.threshold.value = -1;
-        limiter.knee.value = 0;
-        limiter.ratio.value = 20;
-        limiter.attack.value = 0.003;
-        limiter.release.value = 0.1;
-        outVolume = audioCtx.createGain();
-        analyser = audioCtx.createAnalyser();
-        analyser.fftSize = 128;
-        for (const n of [trackGain, comp, limiter, outVolume, analyser]) {
-          prev.connect(n);
-          prev = n;
-        }
-        analyser.connect(audioCtx.destination);
-        applyVolume();
-      } catch (_) {}
+      if (!processing() && !vizWanted()) return;
+      if (!buildGraph(v)) return;
+    } else if (v !== audioVideo) {
+      bindVideo(v);
+    } else {
+      rewire();
     }
-    if (audioCtx && audioCtx.state === 'suspended') {
-      audioCtx.resume().catch(() => {});
-    }
-    const gains = audioConfig.eqEnabled ? (EQ_PRESETS[audioConfig.eqPreset] || EQ_PRESETS.flat) : EQ_PRESETS.flat;
-    eqFilters.forEach((f, i) => {
-      f.gain.value = gains[i] || 0;
-    });
+    if (isPlaying()) resumeAudio();
+    applyEq();
     applyDynamics();
   };
 
+  // Play/pause drive the graph: re-bind to a new <video>, resume on play, and suspend the context a short while
+  // after a pause, so a paused player keeps no audio thread running. YouTube resets the speed on a track change.
+  const SUSPEND_GRACE_MS = 10000;
+  for (const name of ['play', 'playing']) {
+    document.addEventListener(name, (e) => {
+      if (!isVideoEvent(e)) return;
+      if (audioCtx || processing() || vizWanted()) ensureAudioGraph();
+      else applySpeed();
+      resumeAudio();
+    }, true);
+  }
+  for (const name of ['pause', 'ended', 'emptied']) {
+    document.addEventListener(name, (e) => {
+      if (!isVideoEvent(e) || !audioCtx || suspendTimer) return;
+      suspendTimer = setTimeout(() => {
+        suspendTimer = 0;
+        if (audioCtx && audioCtx.state === 'running' && !isPlaying() && typeof audioCtx.suspend === 'function') audioCtx.suspend().catch(() => {});
+      }, SUSPEND_GRACE_MS);
+    }, true);
+  }
+  for (const name of ['loadedmetadata', 'durationchange', 'playing']) {
+    document.addEventListener(name, (e) => {
+      if (!isVideoEvent(e)) return;
+      if (name === 'loadedmetadata') applySpeed();
+      if (audioConfig.normalize) applyDynamics();
+    }, true);
+  }
+
+  // ~30 frames a second while a view shows the visualizer; an unchanged frame (silence, a paused track) is not re-sent.
   const syncVizLoop = () => {
-    const active = vizDemand && audioConfig.vizEnabled && analyser;
+    const active = vizWanted() && analyser;
     if (active && !vizTimer) {
       const buf = new Uint8Array(analyser.frequencyBinCount);
-      const bands = new Array(32);
+      const bands32 = new Array(32).fill(0);
+      let sent = '';
       vizTimer = setInterval(() => {
         analyser.getByteFrequencyData(buf);
-        for (let i = 0; i < bands.length; i++) bands[i] = buf[i * 2] || 0;
-        post('viz', bands);
+        let key = '';
+        for (let i = 0; i < bands32.length; i++) {
+          bands32[i] = buf[i * 2] || 0;
+          key += bands32[i] + ',';
+        }
+        if (key === sent) return;
+        sent = key;
+        post('viz', bands32);
       }, 33);
     } else if (!active && vizTimer) {
       clearInterval(vizTimer);
@@ -603,8 +714,8 @@
   };
 
   window.__ytmdSetVizDemand = (active) => {
-    vizDemand = active;
-    if (active) ensureAudioGraph();
+    vizDemand = Boolean(active);
+    if (vizDemand || audioCtx) ensureAudioGraph();
     syncVizLoop();
   };
 
@@ -677,11 +788,56 @@
     renderBar();
     mountBar();
   };
-  setInterval(mountBar, 1500);
 
-  // Dismiss "Video paused. Continue watching?" idle prompts
-  setInterval(() => {
+  // ---- One housekeeping timer (state sync, back/forward, video quality, player-bar buttons, idle prompt).
+  // It stops while playback is paused and nobody can see the page (window in the tray or hidden), and starts again
+  // on play, when the page becomes visible or when the app's window policy changes.
+  const dismissIdlePrompt = () => {
+    if (!videoMode.dismissIdlePrompt) return;
     const dlg = document.querySelector('ytmusic-you-there-renderer button, tp-yt-paper-dialog #confirm-button');
     if (dlg) dlg.click();
-  }, 4000);
+  };
+  const TICK_MS = 1500;
+  let tick = 0;
+  let schedTimer = 0;
+  let lastCanBack = false;
+  const housekeeping = () => {
+    tick++;
+    pushState(false);
+    const canBack = window.history.length > 1;
+    if (canBack !== lastCanBack) {
+      lastCanBack = canBack;
+      post('nav', { canGoBack: canBack, canGoForward: false });
+    }
+    if (tick % 2 === 0) applyVideoOptimizations();
+    // The bar host is re-rendered by YouTube Music now and then: re-mount when the buttons fell out of the page,
+    // and re-check the host itself every few ticks (the mini-player layout has its own).
+    if (barButtons.length ? !barGroup.isConnected || tick % 4 === 0 : barGroup.isConnected) mountBar();
+    if (tick % 3 === 0) dismissIdlePrompt();
+    syncScheduler();
+  };
+  const schedulerWanted = () => {
+    const v = getVideo();
+    const playing = !!v && !v.paused && !v.ended;
+    return playing || (policy === 'foreground' && !document.hidden);
+  };
+  function syncScheduler() {
+    const want = schedulerWanted();
+    if (want && !schedTimer) schedTimer = setInterval(housekeeping, TICK_MS);
+    else if (!want && schedTimer) {
+      clearInterval(schedTimer);
+      schedTimer = 0;
+    }
+  }
+  document.addEventListener('play', (e) => { if (isVideoEvent(e)) syncScheduler(); }, true);
+  // "Are you still there?" pauses playback: look for the prompt right after a pause, even with the timer stopped.
+  document.addEventListener('pause', (e) => {
+    if (!isVideoEvent(e)) return;
+    for (const ms of [800, 2500]) setTimeout(dismissIdlePrompt, ms);
+  }, true);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) pushState(false);
+    syncScheduler();
+  });
+  syncScheduler();
 })();

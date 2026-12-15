@@ -16,10 +16,7 @@ pub async fn check_for_updates(app: &AppHandle, shared: &Arc<AppSharedState>) ->
         let _ = app.emit("updates:status", &*u);
     }
 
-    let client = reqwest::Client::builder()
-        .user_agent("YTMDesktop-Tauri/1.0")
-        .build()
-        .unwrap_or_default();
+    let client = crate::plugins::http::client();
 
     let status = match client
         .get("https://api.github.com/repos/Sharkjpg/YTM/releases/latest")

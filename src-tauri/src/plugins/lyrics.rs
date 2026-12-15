@@ -67,14 +67,12 @@ pub fn spawn_lyrics_worker(
     cache_dir: PathBuf,
 ) {
     tauri::async_runtime::spawn(async move {
-        let client = reqwest::Client::builder()
-            .user_agent("YTMDesktop-Tauri/1.0")
-            .build()
-            .unwrap_or_default();
+        let client = crate::plugins::http::client();
         let mut rx = shared.player_tx.subscribe();
         let enabled = || settings.get_plugin("lyrics").enabled.unwrap_or(true);
         loop {
             rx = rx.resubscribe();
+            let mut retry_with_duration = false;
             let state = shared.player.read().clone();
             let active = wanted(&shared, &state, enabled());
             if active {
@@ -94,7 +92,7 @@ pub fn spawn_lyrics_worker(
                     }
                     publish(&app, &shared, loading);
                 }
-                let fetch = load_lyrics(&client, &cache_dir, &state, key);
+                let fetch = load_lyrics(client, &cache_dir, &state, key);
                 let request = shared.while_current(&mut rx, &state, fetch);
                 tokio::pin!(request);
                 let payload = loop {
@@ -107,6 +105,8 @@ pub fn spawn_lyrics_worker(
                     }
                 };
                 let Some(payload) = payload else { continue };
+                // A miss looked up before the page knew the track length is tried again once it does.
+                retry_with_duration = state.duration <= 0.0 && payload.status != "synced" && payload.status != "plain";
                 let current = shared.player.read();
                 if !current.same_track(&state) || !wanted(&shared, &current, enabled()) {
                     continue;
@@ -123,6 +123,7 @@ pub fn spawn_lyrics_worker(
                     next = shared.recv_player(&mut rx) => {
                         let Some(next) = next else { return };
                         if !state.same_track(&next) { break; }
+                        if retry_with_duration && next.duration > 0.0 { break; }
                     }
                 }
             }
@@ -145,12 +146,7 @@ async fn load_lyrics(
         }
     }
 
-    let url = format!(
-        "https://lrclib.net/api/get?artist_name={}&track_name={}&duration={}",
-        urlencoding::encode(&state.artist),
-        urlencoding::encode(&state.title),
-        state.duration.round() as u64
-    );
+    let url = lrclib_url(state);
 
     let payload = match client.get(&url).send().await {
         Ok(resp) if resp.status().is_success() => {
@@ -233,6 +229,20 @@ async fn load_lyrics(
     payload
 }
 
+/// LRCLib lookup. The duration narrows the match, but a 0 (not known yet) would only find tracks of length 0,
+/// so it is left out until the page reports it.
+fn lrclib_url(state: &PlayerState) -> String {
+    let mut url = format!(
+        "https://lrclib.net/api/get?artist_name={}&track_name={}",
+        urlencoding::encode(&state.artist),
+        urlencoding::encode(&state.title)
+    );
+    if state.duration.is_finite() && state.duration >= 1.0 {
+        url.push_str(&format!("&duration={}", state.duration.round() as u64));
+    }
+    url
+}
+
 fn md5_hash(input: &str) -> u128 {
     use md5::{Digest, Md5};
     let mut h = Md5::new();
@@ -264,6 +274,14 @@ mod tests {
         assert!(wanted(&shared, &track, true));
         track.has_track = false;
         assert!(!wanted(&shared, &track, true));
+    }
+
+    #[test]
+    fn lrclib_query_omits_unknown_duration() {
+        let mut track = PlayerState { artist: "A B".into(), title: "S".into(), ..Default::default() };
+        assert!(!lrclib_url(&track).contains("duration"));
+        track.duration = 181.6;
+        assert!(lrclib_url(&track).ends_with("&duration=182"));
     }
 
     #[tokio::test]

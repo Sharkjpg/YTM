@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 pub fn spawn_scrobbler_worker(shared: Arc<AppSharedState>, settings: Arc<SettingsStore>) {
     tauri::async_runtime::spawn(async move {
-        let client = reqwest::Client::new();
+        let client = crate::plugins::http::client();
         let mut rx = shared.player_tx.subscribe();
         let mut scrobbled_key = String::new();
 
