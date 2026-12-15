@@ -82,7 +82,8 @@ export function resolveInside(baseDir: string, ...segments: string[]): string | 
   if (!baseDir || segments.some((s) => typeof s !== 'string' || s.includes('\0'))) return null
   if (segments.some((s) => isAbsolute(s) || /^[a-zA-Z]:/.test(s) || s.startsWith('\\\\'))) return null
   const base = resolve(baseDir)
-  const target = resolve(join(base, ...segments.map((s) => normalize(s))))
+  // Treat '\\' as a separator on every platform, so '..\\..\\x' is refused on Linux as it is on Windows.
+  const target = resolve(join(base, ...segments.map((s) => normalize(s.replace(/\\/g, '/')))))
   const prefix = base.endsWith(sep) ? base : base + sep
   return target === base || !target.toLowerCase().startsWith(prefix.toLowerCase()) ? null : target
 }

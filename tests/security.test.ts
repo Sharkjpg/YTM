@@ -1,4 +1,4 @@
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   assetUrlFor,
@@ -92,7 +92,8 @@ describe('sanitizeFileName', () => {
 })
 
 describe('resolveInside (path traversal protection)', () => {
-  const base = join('C:', 'Users', 'me', 'AppData', 'ytm', 'backgrounds')
+  // resolve() so the base is absolute on Linux too (there 'C:' is just a relative folder name)
+  const base = resolve(join('C:', 'Users', 'me', 'AppData', 'ytm', 'backgrounds'))
   it('returns paths inside the base directory', () => {
     expect(resolveInside(base, 'a.png')).toBe(join(base, 'a.png'))
     expect(resolveInside(base, 'sub', 'b.png')).toBe(join(base, 'sub', 'b.png'))
