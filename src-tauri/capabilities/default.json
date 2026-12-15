@@ -8,9 +8,6 @@
     "core:default",
     "core:event:default",
     "core:window:default",
-    "core:webview:default",
-    "global-shortcut:default",
-    "dialog:default",
-    "shell:default"
+    "core:webview:default"
   ]
 }

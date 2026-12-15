@@ -20,7 +20,6 @@ tauri = { version = "2", features = ["unstable", "tray-icon", "image-png"] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-dialog = "2"
-tauri-plugin-shell = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
@@ -51,5 +50,5 @@ windows = { version = "0.58", features = [
 panic = "abort"
 codegen-units = 1
 lto = true
-opt-level = "z"
+opt-level = "s"
 strip = true
