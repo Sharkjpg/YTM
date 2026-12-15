@@ -509,7 +509,8 @@ function UpdatesSection(): React.JSX.Element {
   const busy = u.state === 'checking' || u.state === 'downloading'
   const hasUpdate = u.state === 'available' || u.state === 'downloading' || u.state === 'downloaded' || (u.state === 'error' && !!u.version)
   const portable = u.portable === true
-  const fallbackText = portable ? 'Download latest portable exe' : 'Download latest installer'
+  const linux = window.ytmd.platform === 'linux'
+  const fallbackText = portable ? 'Download latest portable exe' : linux ? 'Open release page' : 'Download latest installer'
   return (
     <section className="space-y-3 rounded-xl border border-line bg-panel p-4" aria-live="polite">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -562,7 +563,7 @@ function UpdatesSection(): React.JSX.Element {
             )}
             {u.state === 'available' && !u.canInstall && (
               <Btn active onClick={() => void window.ytmd.updates.download().then(setStatus)}>
-                Download new portable exe
+                {portable || !linux ? 'Download new portable exe' : 'Open release page'}
               </Btn>
             )}
             <Btn title="Opens the newest release file from GitHub in your browser" onClick={() => void window.ytmd.updates.openInstaller().then(() => setOpened(true))}>
