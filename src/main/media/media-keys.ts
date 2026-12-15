@@ -1,6 +1,7 @@
 import { app, globalShortcut } from 'electron'
 import type { GeneralSettings } from '../../shared/types'
 import type { AppServices } from '../../plugins/types'
+import { applyLaunchAtLogin } from './launch-at-login'
 
 /**
  * Windows media integration.
@@ -27,7 +28,7 @@ export function disableNativeMediaKeys(): void {
 let registered = false
 
 export function applyGeneralSettings(general: GeneralSettings, services: AppServices): void {
-  app.setLoginItemSettings({ openAtLogin: general.launchAtLogin })
+  applyLaunchAtLogin(general.launchAtLogin)
 
   globalShortcut.unregister('MediaPlayPause')
   globalShortcut.unregister('MediaNextTrack')
