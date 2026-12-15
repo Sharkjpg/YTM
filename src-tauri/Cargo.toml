@@ -1,6 +1,6 @@
 [package]
 name = "ytm-desktop"
-version = "1.0.9"
+version = "1.0.10"
 description = "YouTube Music desktop app for Windows with built-in Elgato Stream Deck control"
 authors = ["Kyszi"]
 edition = "2021"
