@@ -1,4 +1,5 @@
 import type { Cookie, Session } from 'electron'
+import { isSignInCookie } from './auth-handoff'
 
 const ONE_YEAR_S = 60 * 60 * 24 * 365
 const AUTH_DOMAIN = /(^|\.)(google|youtube)\.com$/
@@ -11,15 +12,25 @@ const AUTH_DOMAIN = /(^|\.)(google|youtube)\.com$/
  *
  * We promote those to persistent cookies (1 year) and flush the store, so the
  * user signs in exactly once.
+ *
+ * Flushing writes the cookie database: a sign-in cookie is written within ~2 s (a crash right after signing in must not
+ * lose it), every other change (YouTube rotates tracking and preference cookies constantly) is batched for ~30 s. Quit
+ * flushes anyway.
  */
-export function enableCookiePersistence(ses: Session): () => void {
+export function enableCookiePersistence(ses: Pick<Session, 'cookies'>, delays = { auth: 2000, other: 30_000 }): () => void {
   let flushTimer: NodeJS.Timeout | null = null
-  const scheduleFlush = (): void => {
-    if (flushTimer) return
+  let flushAt = 0
+  const scheduleFlush = (ms: number): void => {
+    const at = Date.now() + ms
+    if (flushTimer) {
+      if (flushAt <= at) return // an earlier flush is already due
+      clearTimeout(flushTimer)
+    }
+    flushAt = at
     flushTimer = setTimeout(() => {
       flushTimer = null
-      void ses.cookies.flushStore()
-    }, 2000)
+      void ses.cookies.flushStore().catch(() => undefined)
+    }, ms)
   }
 
   const promote = async (cookie: Cookie): Promise<void> => {
@@ -48,7 +59,7 @@ export function enableCookiePersistence(ses: Session): () => void {
   const listener = (_e: Electron.Event, cookie: Cookie, _cause: string, removed: boolean): void => {
     if (removed) return
     if (cookie.session) void promote(cookie)
-    scheduleFlush()
+    scheduleFlush(isSignInCookie(cookie) ? delays.auth : delays.other)
   }
   ses.cookies.on('changed', listener)
 
