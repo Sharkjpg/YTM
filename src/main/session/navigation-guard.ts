@@ -27,14 +27,37 @@ export interface NavigationGuardOptions {
   onGoogleAuth: (url: string) => void
 }
 
+/** At most one page-triggered "open in the default browser" per this many ms; the rest are dropped. */
+export const EXTERNAL_OPEN_INTERVAL_MS = 2000
+
+/** A frame that started a navigation: only the page itself (no parent frame) may send the user to the browser. */
+type Initiator = { parent: unknown } | null | undefined
+
 /**
  * - Any Google OAuth / sign-in navigation of the music view (the "Sign in" buttons, a redirect, window.open) is
  *   cancelled and handed to the dedicated sign-in window, which shares this view's session. accounts.google.com
  *   never loads inside the music view itself.
  * - Other YouTube/Google popups navigate in place; everything else is handed
- *   to the user's default browser.
+ *   to the user's default browser, but only when the page itself (not an embedded frame) asked, and at most once per
+ *   EXTERNAL_OPEN_INTERVAL_MS, so a page or ad cannot flood the browser with tabs.
  */
 export function installNavigationGuard(wc: WebContents, options: NavigationGuardOptions): void {
+  let lastExternal = Number.NEGATIVE_INFINITY
+  const openInBrowser = (url: string, initiator?: Initiator): void => {
+    if (initiator && initiator.parent !== null) {
+      console.warn('[security] dropped an external link opened by an embedded frame')
+      return
+    }
+    const now = Date.now()
+    if (now - lastExternal < EXTERNAL_OPEN_INTERVAL_MS) {
+      console.warn('[security] dropped an external link (too many in a row)')
+      return
+    }
+    lastExternal = now
+    openExternalSafe(url) // https only; anything else is dropped
+  }
+
+  // (window.open's details do not say which frame asked; the rate limit still applies.)
   wc.setWindowOpenHandler(({ url }) => {
     if (isGoogleAuthUrl(url)) {
       options.onGoogleAuth(url)
@@ -45,27 +68,27 @@ export function installNavigationGuard(wc: WebContents, options: NavigationGuard
       setImmediate(() => void wc.loadURL(url))
       return { action: 'deny' }
     }
-    openExternalSafe(url) // https only; anything else is dropped
+    openInBrowser(url)
     return { action: 'deny' }
   })
 
-  const onNavigate = (event: { preventDefault: () => void }, url: string): void => {
+  // The offline page (data:) is loaded with loadURL, which raises none of these events, so it needs no exception here.
+  const onNavigate = (event: { preventDefault: () => void }, url: string, initiator?: Initiator): void => {
     if (isGoogleAuthUrl(url)) {
       event.preventDefault()
       options.onGoogleAuth(url)
       return
     }
     if (isFirstPartyUrl(url)) return
-    if (url.startsWith('data:text/html')) return // our own offline page
     event.preventDefault()
-    openExternalSafe(url)
+    openInBrowser(url, initiator)
   }
   // Electron 45 reports link clicks and script navigations (location.assign, which is what YouTube Music's sidebar
   // "Sign in" button does) ONLY through will-frame-navigate; will-navigate never fires for them. Keep both so older
   // Electron versions behave the same. Sub-frames (cookie-sync iframes etc.) are left alone: only the page itself matters.
-  wc.on('will-navigate', (event, url) => onNavigate(event, url))
+  wc.on('will-navigate', (event, url) => onNavigate(event, url, event.initiator))
   wc.on('will-frame-navigate', (event) => {
-    if (event.isMainFrame) onNavigate(event, event.url)
+    if (event.isMainFrame) onNavigate(event, event.url, event.initiator)
   })
 
   // Server-side redirects (e.g. music.youtube.com/sign-in -> accounts.google.com).
@@ -74,7 +97,7 @@ export function installNavigationGuard(wc: WebContents, options: NavigationGuard
     if (isGoogleAuthUrl(event.url)) {
       event.preventDefault()
       options.onGoogleAuth(event.url)
-    } else if (!isFirstPartyUrl(event.url) && !event.url.startsWith('data:text/html')) {
+    } else if (!isFirstPartyUrl(event.url)) {
       // A redirect must not be able to carry the music view off the allowlist.
       event.preventDefault()
       console.warn('[security] blocked redirect to a non-allowlisted host')

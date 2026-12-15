@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const opened: string[] = []
 vi.mock('../src/main/security/external', () => ({ openExternalSafe: (url: string) => void opened.push(url) }))
 
-import { installNavigationGuard, lockdownRenderer } from '../src/main/session/navigation-guard'
+import { EXTERNAL_OPEN_INTERVAL_MS, installNavigationGuard, lockdownRenderer } from '../src/main/session/navigation-guard'
 
 const SIGN_IN = 'https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube&continue=https%3A%2F%2Fmusic.youtube.com%2F'
 
@@ -19,8 +19,8 @@ class FakeContents extends EventEmitter {
     return Promise.resolve()
   }
   /** What Electron 45 emits for a link click or a script navigation (location.assign ...): will-frame-navigate ONLY. */
-  frameNavigate(url: string, isMainFrame = true): { defaultPrevented: boolean } {
-    const event = { url, isMainFrame, defaultPrevented: false, preventDefault(): void { this.defaultPrevented = true } }
+  frameNavigate(url: string, isMainFrame = true, initiator?: { parent: unknown } | null): { defaultPrevented: boolean } {
+    const event = { url, isMainFrame, initiator, defaultPrevented: false, preventDefault(): void { this.defaultPrevented = true } }
     this.emit('will-frame-navigate', event)
     return event
   }
@@ -79,6 +79,46 @@ describe('music view navigation guard (Google sign-in buttons)', () => {
     expect(opened).toEqual(['https://example.org/page'])
     expect(wc.frameNavigate(SIGN_IN, false).defaultPrevented).toBe(false) // an iframe, not the page
     expect(auth).toEqual([])
+  })
+})
+
+describe('music view: links to other sites', () => {
+  it('only the page itself may open the browser, never an embedded frame (an ad iframe navigating the top window)', () => {
+    const { wc } = setup()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    expect(wc.frameNavigate('https://ads.example/landing', true, { parent: {} }).defaultPrevented).toBe(true)
+    expect(opened).toEqual([])
+    expect(wc.frameNavigate('https://example.org/page', true, { parent: null }).defaultPrevented).toBe(true)
+    expect(opened).toEqual(['https://example.org/page'])
+    warn.mockRestore()
+  })
+
+  it('opens at most one external page per interval; the rest are dropped, never loaded in the view', () => {
+    vi.useFakeTimers()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const { wc } = setup()
+      for (let i = 0; i < 5; i++) expect(wc.openHandler!({ url: `https://spam.example/${i}` })).toEqual({ action: 'deny' })
+      expect(wc.frameNavigate('https://spam.example/nav').defaultPrevented).toBe(true)
+      expect(opened).toEqual(['https://spam.example/0'])
+      vi.advanceTimersByTime(EXTERNAL_OPEN_INTERVAL_MS)
+      wc.openHandler!({ url: 'https://example.org/later' })
+      expect(opened).toEqual(['https://spam.example/0', 'https://example.org/later'])
+      expect(wc.loaded).toEqual([])
+    } finally {
+      warn.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('a page cannot navigate the view to a data: document (the offline page is loaded with loadURL, which raises no event)', () => {
+    const { wc } = setup()
+    expect(wc.frameNavigate('data:text/html,<script>alert(1)</script>').defaultPrevented).toBe(true)
+    const redirect = { url: 'data:text/html,x', isMainFrame: true, defaultPrevented: false, preventDefault(): void { this.defaultPrevented = true } }
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    wc.emit('will-redirect', redirect)
+    warn.mockRestore()
+    expect(redirect.defaultPrevented).toBe(true)
   })
 })
 
