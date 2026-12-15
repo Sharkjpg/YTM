@@ -336,6 +336,7 @@ pub struct AppSharedState {
     pub viz_views: parking_lot::Mutex<std::collections::HashSet<String>>,
     pub mini_visible: parking_lot::RwLock<bool>,
     pub lyrics_changed: tokio::sync::Notify,
+    pub discord_changed: tokio::sync::Notify,
     pub mini_card: parking_lot::RwLock<bool>,
     pub mini_position: parking_lot::RwLock<Option<tauri::PhysicalPosition<i32>>>,
 }
@@ -420,6 +421,7 @@ impl AppSharedState {
             viz_views: Default::default(),
             mini_visible: Default::default(),
             lyrics_changed: Default::default(),
+            discord_changed: Default::default(),
             mini_card: parking_lot::RwLock::new(false),
             mini_position: parking_lot::RwLock::new(None),
         }
