@@ -151,6 +151,25 @@ npm run dev
 | `npm run icons` | Regenerates every icon (app, tray, Stream Deck) from code |
 | `npm run release` | Tags the `package.json` version (`v<version>`) and pushes it, which starts the release workflow |
 
+### Linux (Rust/Tauri build)
+
+The Rust build runs on Linux through WebKitGTK, which plays audio with **GStreamer**. YouTube Music streams WebM/Opus and
+MP4/AAC audio, so the demuxers and decoders from GStreamer's *base* and *good* plugin sets are required. Without them every song
+fails with *"This video format is not supported"* and the time shows `NaN:NaN`.
+
+Build requirements (Debian/Ubuntu names; Arch: `webkit2gtk-4.1 libayatana-appindicator gst-plugins-base gst-plugins-good gst-libav`):
+
+```bash
+sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+  gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav
+npm install
+npx @tauri-apps/cli@2 build --bundles appimage   # or: deb, rpm
+```
+
+`src-tauri/tauri.conf.json` sets `bundle.linux.appimage.bundleMediaFramework`, so the AppImage carries the GStreamer plugins
+installed on the build machine (install them **before** building). Without that flag the AppImage points GStreamer at a plugin
+folder that does not exist and nothing can play. The `.deb` / `.rpm` packages instead declare the plugins as dependencies.
+
 ### Releasing (maintainers)
 
 Pushing a version tag builds the Windows installer, the portable exe and the Stream Deck plugin on GitHub Actions and publishes
@@ -290,6 +309,12 @@ adds palette entries.
 - **Port 26538 in use:** change it in Settings, Devices & Integrations, Stream Deck, then pair the plugin again.
 - **Media keys do nothing or fire twice:** Settings, Keyboard Shortcuts, Tray, Window & Startup, Media keys: switch between Native
   (SMTC) and Global shortcuts, then restart.
+- **Linux: "This video format is not supported" / `NaN:NaN`:** GStreamer cannot find a decoder. Install the base and good
+  plugin sets (Arch: `gst-plugins-base gst-plugins-good gst-libav`; Debian/Ubuntu: `gstreamer1.0-plugins-base
+  gstreamer1.0-plugins-good gstreamer1.0-libav`) and use an AppImage built with `bundleMediaFramework` (see *Linux* above).
+  Check with `gst-inspect-1.0 matroskademux opusdec qtdemux`.
+- **Linux: the app closes right after starting:** if you run the binary outside the AppImage it needs the tray library:
+  install `libayatana-appindicator` (Debian/Ubuntu: `libayatana-appindicator3-1`).
 - **Debugging the YouTube view:** `F12` in the main window.
 - **Data location:** `%APPDATA%\YTM Desktop` (settings, window state, last played, lyrics cache, backgrounds).
 
