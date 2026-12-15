@@ -68,6 +68,24 @@ nsis:
 portable:
   artifactName: YTM-Desktop-Portable-${version}.${ext}
 
+linux:
+  icon: build/icon.png
+  category: AudioVideo
+  executableName: ytm-desktop
+  syncDesktopName: true
+  artifactName: YTM-Desktop-${version}-linux-${arch}.${ext}
+  maintainer: YTM Desktop contributors
+  synopsis: YouTube Music desktop app
+  target:
+    - target: AppImage
+      arch: [x64]
+    - target: tar.gz
+      arch: [x64]
+
+appImage:
+  artifactName: YTM-Desktop-${version}-linux-x86_64.${ext}
+
+
 # Harden the packaged Electron binary. EnableCookieEncryption makes Chromium
 # encrypt the persisted Google session cookies with the OS keystore (DPAPI).
 electronFuses:
