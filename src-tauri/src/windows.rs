@@ -11,12 +11,84 @@ use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalS
 
 pub const TITLEBAR_HEIGHT: f64 = 36.0;
 const YTM_URL: &str = "https://music.youtube.com";
+/// Messages from the music view are only taken from YouTube Music's own pages.
+const YTM_ORIGIN: &str = "https://music.youtube.com";
+
+/// Pages the music view may show (port of Electron's isFirstPartyUrl + the Google sign-in hosts, which this build
+/// loads in place): https, no credentials in the URL, YouTube or one of the consent / sign-in hosts.
+pub fn is_allowed_in_music_view(url: &tauri::webview::Url) -> bool {
+    if url.scheme() == "about" || url.scheme() == "data" {
+        return true; // about:blank and the browser's own error pages
+    }
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    let Some(host) = url.host_str() else { return false };
+    let host = host.to_ascii_lowercase();
+    host == "youtube.com"
+        || host.ends_with(".youtube.com")
+        || matches!(
+            host.as_str(),
+            "consent.google.com" | "accounts.google.com" | "myaccount.google.com" | "gds.google.com"
+        )
+}
+
+/// Hands a link that may not open in the app to the default browser (https only, like Electron's openExternalSafe).
+fn open_externally(url: &tauri::webview::Url) {
+    if url.scheme() == "https" && url.username().is_empty() && url.password().is_none() {
+        let target = url.to_string();
+        std::thread::spawn(move || {
+            let _ = open::that(target);
+        });
+    }
+}
+
+fn is_ytm_message_source(source: &str) -> bool {
+    source == YTM_ORIGIN || source.strip_prefix(YTM_ORIGIN).is_some_and(|rest| rest.starts_with(['/', '?', '#']))
+}
+
+/// The main window's last normal (not minimized, not maximized) bounds in logical pixels, saved on close / exit.
+pub struct WindowStateTracker {
+    path: PathBuf,
+    normal: parking_lot::Mutex<Option<(i32, i32, u32, u32)>>,
+}
+
+/// Windows parks a minimized window at -32000.
+fn is_parked(x: i32, y: i32) -> bool {
+    x <= -30000 || y <= -30000
+}
+
+fn record_normal_bounds(window: &Window, tracker: &WindowStateTracker) {
+    if window.is_minimized().unwrap_or(true) || window.is_maximized().unwrap_or(true) || !window.is_visible().unwrap_or(false) {
+        return;
+    }
+    let (Ok(pos), Ok(size)) = (window.outer_position(), window.inner_size()) else { return };
+    if is_parked(pos.x, pos.y) || size.width == 0 || size.height == 0 {
+        return;
+    }
+    let sc = window.scale_factor().unwrap_or(1.0);
+    *tracker.normal.lock() = Some((
+        (pos.x as f64 / sc).round() as i32,
+        (pos.y as f64 / sc).round() as i32,
+        (size.width as f64 / sc).round() as u32,
+        (size.height as f64 / sc).round() as u32,
+    ));
+}
+
+/// Saves the main window's normal bounds plus whether it is maximized (so a maximized or minimized window
+/// restores to its real size and place next time).
+pub fn save_main_window_state(app: &AppHandle) {
+    let (Some(window), Some(tracker)) = (app.get_window("main"), app.try_state::<WindowStateTracker>()) else { return };
+    record_normal_bounds(&window, &tracker);
+    let maximized = window.is_maximized().unwrap_or(false);
+    let Some((x, y, width, height)) = *tracker.normal.lock() else { return };
+    save_window_state(&tracker.path, &WindowState { width, height, x: Some(x), y: Some(y), maximized });
+}
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", content = "payload", rename_all = "camelCase")]
 enum BridgeMsg {
     State(PageSnapshot),
-    Editing(serde::de::IgnoredAny),
     Nav(NavState),
     Viz(Vec<u8>),
     /// A player-bar add-on button was clicked.
@@ -245,7 +317,16 @@ pub fn create_main_window(
     settings: Arc<SettingsStore>,
     state_path: PathBuf,
 ) -> tauri::Result<()> {
-    let saved = load_window_state(&state_path);
+    let mut saved = load_window_state(&state_path);
+    if saved.x.zip(saved.y).is_some_and(|(x, y)| is_parked(x, y)) {
+        // Saved by an older build while minimized: let the system place the window.
+        saved.x = None;
+        saved.y = None;
+    }
+    app.manage(WindowStateTracker {
+        path: state_path.clone(),
+        normal: parking_lot::Mutex::new(saved.x.zip(saved.y).map(|(x, y)| (x, y, saved.width, saved.height))),
+    });
     let mut wb = WindowBuilder::new(app, "main")
         .title("YTM Desktop")
         .inner_size(saved.width as f64, saved.height as f64)
@@ -287,6 +368,30 @@ pub fn create_main_window(
         WebviewUrl::External(YTM_URL.parse().unwrap()),
     )
     .initialization_script(include_str!("ytm_bridge.js"))
+    .on_navigation(|url| {
+        if is_allowed_in_music_view(url) {
+            return true;
+        }
+        open_externally(url);
+        false
+    })
+    .on_new_window({
+        let app = app.clone();
+        move |url, _features| {
+            if is_allowed_in_music_view(&url) && url.scheme() == "https" {
+                // Keep YouTube / sign-in popups in the music view instead of spawning a window.
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Some(ytm) = app.get_webview("ytm") {
+                        let _ = ytm.navigate(url);
+                    }
+                });
+            } else {
+                open_externally(&url);
+            }
+            tauri::webview::NewWindowResponse::Deny
+        }
+    })
     .on_page_load(move |wv, payload| {
         if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
             sync_policy(&wv, &ytm_shared);
@@ -319,6 +424,10 @@ pub fn create_main_window(
                             let Some(args) = args else {
                                 return Ok(());
                             };
+                            let mut source = windows_core::PWSTR::null();
+                            if args.Source(&mut source).is_err() || !is_ytm_message_source(&take_pwstr(source)) {
+                                return Ok(());
+                            }
                             let mut raw = Default::default();
                             if args.TryGetWebMessageAsString(&mut raw).is_ok() {
                                 let body = take_pwstr(raw);
@@ -353,7 +462,6 @@ pub fn create_main_window(
                                             let _ = ytm_shared_msg.player_tx.send(next.clone());
                                             let _ = ytm_app_msg.emit("player:state", &next);
                                         }
-                                        BridgeMsg::Editing(_) => {}
                                         BridgeMsg::Nav(nav) => {
                                             *ytm_shared_msg.nav.write() = nav.clone();
                                             let _ = ytm_app_msg.emit("nav:state", &nav);
@@ -387,10 +495,18 @@ pub fn create_main_window(
     let shared_clone = shared.clone();
     let settings_clone = settings.clone();
     let app_clone = app.clone();
-    let state_path_clone = state_path.clone();
+    let app_state = app.clone();
 
     window.on_window_event(move |event| match event {
+        WindowEvent::Moved(_) => {
+            if let Some(tracker) = app_state.try_state::<WindowStateTracker>() {
+                record_normal_bounds(&win_clone, &tracker);
+            }
+        }
         WindowEvent::Resized(_) => {
+            if let Some(tracker) = app_state.try_state::<WindowStateTracker>() {
+                record_normal_bounds(&win_clone, &tracker);
+            }
             if win_clone.is_visible().unwrap_or(true) {
                 if win_clone.is_minimized().unwrap_or(false) {
                     set_mode(&win_clone, &shared_clone, WindowMode::Minimized);
@@ -418,23 +534,7 @@ pub fn create_main_window(
                 })
                 .unwrap_or(true);
 
-            if let (Ok(pos), Ok(sz), Ok(max)) = (
-                win_clone.outer_position(),
-                win_clone.inner_size(),
-                win_clone.is_maximized(),
-            ) {
-                let sc = win_clone.scale_factor().unwrap_or(1.0);
-                save_window_state(
-                    &state_path_clone,
-                    &WindowState {
-                        width: (sz.width as f64 / sc).round() as u32,
-                        height: (sz.height as f64 / sc).round() as u32,
-                        x: Some((pos.x as f64 / sc).round() as i32),
-                        y: Some((pos.y as f64 / sc).round() as i32),
-                        maximized: max,
-                    },
-                );
-            }
+            save_main_window_state(&app_state);
 
             if tray_enabled && min_on_close {
                 api.prevent_close();
@@ -484,6 +584,39 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn music_view_allowlist() {
+        let ok = |u: &str| is_allowed_in_music_view(&u.parse().unwrap());
+        assert!(ok("https://music.youtube.com/watch?v=x"));
+        assert!(ok("https://www.youtube.com/"));
+        assert!(ok("https://consent.youtube.com/m"));
+        assert!(ok("https://consent.google.com/ml"));
+        assert!(ok("https://accounts.google.com/ServiceLogin"));
+        assert!(ok("about:blank"));
+        assert!(!ok("http://music.youtube.com/"));
+        assert!(!ok("https://evil.com/?music.youtube.com"));
+        assert!(!ok("https://youtube.com.evil.com/"));
+        assert!(!ok("https://user:pw@music.youtube.com/"));
+        assert!(!ok("https://support.google.com/youtubemusic"));
+        assert!(!ok("file:///C:/Windows"));
+    }
+
+    #[test]
+    fn bridge_messages_only_from_youtube_music() {
+        assert!(is_ytm_message_source("https://music.youtube.com"));
+        assert!(is_ytm_message_source("https://music.youtube.com/"));
+        assert!(is_ytm_message_source("https://music.youtube.com/watch?v=1"));
+        assert!(!is_ytm_message_source("https://music.youtube.com.evil.com/"));
+        assert!(!is_ytm_message_source("https://www.youtube.com/"));
+        assert!(!is_ytm_message_source("about:blank"));
+    }
+
+    #[test]
+    fn minimized_position_is_not_a_position() {
+        assert!(is_parked(-32000, -32000));
+        assert!(!is_parked(-1200, 40));
+    }
 
     #[test]
     fn background_policy_distinguishes_paused_tray() {
