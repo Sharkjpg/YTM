@@ -1,4 +1,4 @@
-import { Menu, app, safeStorage, session } from 'electron'
+import { Menu, app, powerMonitor, safeStorage, session } from 'electron'
 import { electronSecretBox } from './security/secret-box'
 import { join } from 'node:path'
 import { APP_NAME, YTM_PARTITION } from '../shared/constants'
@@ -42,6 +42,12 @@ if (!app.requestSingleInstanceLock()) {
   app.quit()
   process.exit(0)
 }
+// Registered before the (slow) async startup, so a second launch during startup still brings the window up once it exists.
+let focusPending = false
+app.on('second-instance', () => {
+  if (windows?.mainWindow) windows.showMain()
+  else focusPending = true
+})
 
 // --- settings are needed before 'ready' (Chromium feature switches)
 const userData = app.getPath('userData')
@@ -113,9 +119,17 @@ async function bootstrap(): Promise<void> {
   const allowed = new Set(['mediaKeySystem', 'fullscreen', 'clipboard-sanitized-write'])
   ytmSession.setPermissionRequestHandler((_wc, permission, callback) => callback(allowed.has(permission)))
   ytmSession.setPermissionCheckHandler((_wc, permission) => allowed.has(permission) || (permission === 'media' && mediaLabelsAllowed()))
-  // Our own UI pages (default session) never need any permission.
-  session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
-  session.defaultSession.setPermissionCheckHandler(() => false)
+  // Our own UI pages (default session) need one permission: writing text to the clipboard (the Copy buttons), and only
+  // from this app's own renderers. Everything else is denied.
+  const ownClipboardWrite = (wc: Electron.WebContents | null, permission: string): boolean =>
+    permission === 'clipboard-sanitized-write' && !!wc && !!windows?.ownsRenderer(wc)
+  session.defaultSession.setPermissionRequestHandler((wc, permission, callback) => callback(ownClipboardWrite(wc, permission)))
+  session.defaultSession.setPermissionCheckHandler((wc, permission) => ownClipboardWrite(wc, permission))
+
+  // A GPU process crash is recovered by Chromium itself; log it so a broken driver shows up in the log.
+  app.on('child-process-gone', (_e, details) => {
+    if (details.type === 'GPU' && details.reason !== 'clean-exit') console.error(`[gpu] GPU process gone (${details.reason}, exit ${details.exitCode})`)
+  })
 
   // Nothing may ever attach a <webview>.
   app.on('web-contents-created', (_e, contents) => {
@@ -174,7 +188,16 @@ async function bootstrap(): Promise<void> {
   updater.scheduleStartupCheck(() => settings.getGeneral().checkForUpdates)
 
   // Window + (not yet loaded) YTM view exist; plugins may adjust initialUrl / flags first.
-  wm.createMainWindow()
+  const mainWindow = wm.createMainWindow()
+  // Windows log-off / shutdown ends the process right after this event: write what can be written synchronously.
+  mainWindow.on('session-end', () => flushForSessionEnd())
+  // Linux / macOS shutdown: delay it briefly and quit cleanly (before-quit flushes everything).
+  // (Electron passes the event first, although its typings declare no argument.)
+  powerMonitor.on('shutdown', (...args: unknown[]) => {
+    ;(args[0] as Electron.Event | undefined)?.preventDefault?.()
+    flushForSessionEnd()
+    app.quit()
+  })
   await plugins.startAll()
   applyGeneralSettings(settings.getGeneral(), services)
   wm.start()
@@ -192,9 +215,26 @@ async function bootstrap(): Promise<void> {
     setTimeout(once, 10_000).unref() // a page that never finishes loading (offline) must not leave them off
   } else startDeferred()
 
-  app.on('second-instance', () => wm.showMain())
+  if (focusPending) {
+    focusPending = false
+    wm.showMain()
+  }
   app.on('activate', () => wm.showMain())
 }
+
+/** Best effort for a session that is ending now: synchronous writes first, then start the async ones. */
+function flushForSessionEnd(): void {
+  try {
+    windows?.flushState()
+    if (!settings.flushSync()) void settings.flush()
+    void session.fromPartition(YTM_PARTITION).cookies.flushStore().catch(() => undefined)
+  } catch (err) {
+    console.error('[shutdown] session-end flush failed', err)
+  }
+}
+
+/** Plugins get a few seconds to stop (an integration waiting on the network must not keep the app from quitting). */
+const STOP_PLUGINS_TIMEOUT_MS = 3000
 
 app.on('before-quit', (event) => {
   if (windows) windows.quitting = true
@@ -203,7 +243,17 @@ app.on('before-quit', (event) => {
   event.preventDefault()
   void (async () => {
     try {
-      await plugins?.stopAll()
+      let timer: NodeJS.Timeout | undefined
+      await Promise.race([
+        plugins?.stopAll(),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(() => {
+            console.warn('[shutdown] plugins did not stop in time; quitting anyway')
+            resolve()
+          }, STOP_PLUGINS_TIMEOUT_MS)
+        })
+      ])
+      clearTimeout(timer)
       stopRelay?.()
       stopCookies?.()
       stopSignInWatch?.()

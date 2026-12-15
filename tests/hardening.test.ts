@@ -86,6 +86,24 @@ describe('secrets at rest', () => {
     warn.mockRestore()
   })
 
+  it('flushSync writes a pending change at once, never a secret in clear text', async () => {
+    const file = tmpFile()
+    const store = new SettingsStore(file, SECRETS)
+    await store.unlockSecrets(fakeCrypto())
+    expect(store.flushSync()).toBe(true) // nothing pending
+    store.setPlugin('stream-deck-api', { settings: { token: 'TOP-SECRET', port: 1 } })
+    expect(store.flushSync()).toBe(false) // the new token is not encrypted yet: left to the async flush
+    await store.flush()
+    store.setPlugin('stream-deck-api', { settings: { port: 2 } })
+    expect(store.flushSync()).toBe(true) // the token's ciphertext is known: written synchronously
+    const onDisk = readFileSync(file, 'utf8')
+    expect(onDisk).not.toContain('TOP-SECRET')
+    expect(JSON.parse(onDisk).plugins['stream-deck-api'].settings.port).toBe(2)
+    const reread = new SettingsStore(file, SECRETS)
+    await reread.unlockSecrets(fakeCrypto())
+    expect(reread.getPlugin('stream-deck-api').settings?.token).toBe('TOP-SECRET')
+  })
+
   it('keeps encrypted secrets intact when the keychain is unavailable for a run', async () => {
     const file = tmpFile()
     const first = new SettingsStore(file, SECRETS)

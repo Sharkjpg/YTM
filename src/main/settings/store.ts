@@ -142,17 +142,46 @@ export class SettingsStore {
     this.scheduleSave()
   }
 
+  /** The last ciphertext written for each secret ("id\0key"), reused while the value is unchanged (and for flushSync). */
+  private readonly sealed = new Map<string, { plain: string; enc: string }>()
+
   /**
    * The data as written to disk: every secret value is replaced by its encrypted form, and a value that could not be
    * decrypted this run is written back as the ciphertext it was read as.
    */
   private async serializable(): Promise<AppSettings> {
     const box = this.box
-    const canEncrypt = !!box && this.boxAvailable
-    if (!canEncrypt) {
-      if (box && Object.keys(this.secretKeys).length) console.warn('[settings] OS encryption unavailable: secrets are saved unencrypted')
-      if (this.lockedSecrets.size === 0) return this.data
+    if (box && this.boxAvailable) {
+      for (let pass = 0; pass < 3; pass++) {
+        const missing = this.unsealed()
+        if (missing.length === 0) break
+        for (const { slot, plain } of missing) this.sealed.set(slot, { plain, enc: await encryptValue(box, plain) })
+      }
+    } else if (box && Object.keys(this.secretKeys).length) console.warn('[settings] OS encryption unavailable: secrets are saved unencrypted')
+    return this.serializeSync() ?? this.data
+  }
+
+  /** Plain-text secrets that have no matching ciphertext yet (always empty when the OS cannot encrypt). */
+  private unsealed(): { slot: string; plain: string }[] {
+    const out: { slot: string; plain: string }[] = []
+    if (!this.box || !this.boxAvailable) return out
+    for (const [id, keys] of Object.entries(this.secretKeys)) {
+      const settings = this.data.plugins[id]?.settings
+      if (!settings) continue
+      for (const key of keys) {
+        const value = settings[key]
+        const slot = `${id}\0${key}`
+        if (typeof value === 'string' && value !== '' && !isEncrypted(value) && this.sealed.get(slot)?.plain !== value && !this.lockedSecrets.get(id)?.has(key))
+          out.push({ slot, plain: value })
+      }
     }
+    return out
+  }
+
+  /** The on-disk form from what is already encrypted; null when a changed secret still needs encrypting. */
+  private serializeSync(): AppSettings | null {
+    const canEncrypt = !!this.box && this.boxAvailable
+    if (!canEncrypt && this.lockedSecrets.size === 0) return this.data
     const plugins: AppSettings['plugins'] = {}
     for (const [id, record] of Object.entries(this.data.plugins)) {
       const keys = this.secretKeys[id] ?? []
@@ -169,7 +198,10 @@ export class SettingsStore {
           continue
         }
         const value = settings[key]
-        if (canEncrypt && typeof value === 'string' && value !== '' && !isEncrypted(value)) settings[key] = await encryptValue(box, value)
+        if (!canEncrypt || typeof value !== 'string' || value === '' || isEncrypted(value)) continue
+        const sealed = this.sealed.get(`${id}\0${key}`)
+        if (sealed?.plain !== value) return null
+        settings[key] = sealed.enc
       }
       plugins[id] = { ...record, settings }
     }
@@ -191,15 +223,37 @@ export class SettingsStore {
     return this.writing
   }
 
+  /**
+   * For a session that ends right now (Windows log-off, system shutdown), when an async write may never finish: writes a
+   * pending change synchronously. Returns false, writing nothing, when a changed secret still needs encrypting (the async
+   * flush then has to do it).
+   */
+  flushSync(): boolean {
+    if (!this.timer) return true // nothing waiting to be written
+    const out = this.serializeSync()
+    if (!out) return false
+    clearTimeout(this.timer)
+    this.timer = null
+    return this.writeFile(out, `${this.filePath}.sync.tmp`)
+  }
+
   private async write(): Promise<void> {
     try {
-      const out = await this.serializable()
-      mkdirSync(dirname(this.filePath), { recursive: true })
-      const tmp = `${this.filePath}.tmp`
-      writeFileSync(tmp, JSON.stringify(out, null, 2), 'utf8')
-      renameSync(tmp, this.filePath)
+      this.writeFile(await this.serializable(), `${this.filePath}.tmp`)
     } catch (err) {
       console.error('[settings] failed to save', err)
+    }
+  }
+
+  private writeFile(out: AppSettings, tmp: string): boolean {
+    try {
+      mkdirSync(dirname(this.filePath), { recursive: true })
+      writeFileSync(tmp, JSON.stringify(out, null, 2), 'utf8')
+      renameSync(tmp, this.filePath)
+      return true
+    } catch (err) {
+      console.error('[settings] failed to save', err)
+      return false
     }
   }
 }
