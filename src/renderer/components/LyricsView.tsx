@@ -53,28 +53,56 @@ export function LyricsView(): React.JSX.Element {
   }, [smoothTime, playingNow])
   const synced = lyrics.status === 'synced'
   const [activeIdx, setActiveIdx] = useState(-1)
+  // No frame loop: the highlight only changes at line starts, so one timeout per line is enough. State pushes (~4 Hz)
+  // only reschedule it when the position jumped (a seek), not on every push.
+  const resync = useRef<(fromPush: boolean) => void>(() => undefined)
   useEffect(() => {
     if (!synced) {
       setActiveIdx(-1)
       return
     }
-    let raf = 0
-    const tick = (): void => {
-      const idx = findActiveIndex(lyrics.lines, getTime() + 0.2)
-      setActiveIdx(idx)
-      if (playingNow && !document.hidden) raf = requestAnimationFrame(tick)
+    let timer = 0
+    let due = -1 // performance.now() at which the pending timeout fires
+    let shown = -2
+    const plan = (): { idx: number; ms: number } => {
+      const t = getTime() + 0.2
+      const idx = findActiveIndex(lyrics.lines, t)
+      const next = lyrics.lines[idx + 1]
+      let ms = next && Number.isFinite(next.time) ? Math.max(0, (next.time - t) * 1000) + 4 : Infinity
+      // A jump that never lands lets go after 2 s (see heldTime): look again then.
+      const hold = seekHold.current
+      if (hold) ms = Math.min(ms, Math.max(0, hold.at + 2000 - performance.now()) + 4)
+      return { idx, ms }
     }
-    const sync = (): void => {
-      cancelAnimationFrame(raf)
+    const tick = (): void => {
+      window.clearTimeout(timer)
+      timer = 0
+      due = -1
+      const { idx, ms } = plan()
+      shown = idx
+      setActiveIdx(idx)
+      if (!playingNow || document.hidden || ms === Infinity) return
+      due = performance.now() + ms
+      timer = window.setTimeout(tick, ms)
+    }
+    resync.current = (fromPush) => {
+      if (fromPush && due >= 0) {
+        const { idx, ms } = plan()
+        if (idx === shown && Math.abs(performance.now() + ms - due) < 50) return
+      }
       tick()
     }
+    const sync = (): void => tick()
     sync()
     document.addEventListener('visibilitychange', sync)
     return () => {
-      cancelAnimationFrame(raf)
+      window.clearTimeout(timer)
+      resync.current = () => undefined
       document.removeEventListener('visibilitychange', sync)
     }
-  }, [synced, lyrics.lines, getTime, playingNow, state?.currentTime])
+  }, [synced, lyrics.lines, getTime, playingNow])
+  const pushedTime = state?.currentTime
+  useEffect(() => resync.current(true), [pushedTime])
 
   const scroller = useRef<HTMLDivElement>(null)
   const lineRefs = useRef<(HTMLButtonElement | null)[]>([])
@@ -200,7 +228,8 @@ export function LyricsView(): React.JSX.Element {
                   const target = Math.max(0, line.time - 0.05)
                   lastManual.current = 0
                   seekHold.current = { target, at: performance.now() }
-                  setActiveIdx(i) // highlight now; the frame loop keeps it there until the player has moved
+                  setActiveIdx(i) // highlight now; the held time keeps it there until the player has moved
+                  resync.current(false)
                   void window.ytmd.player.command('seek', target)
                 }}
                 className={`block w-full origin-left py-1.5 text-left font-semibold leading-snug transition-all duration-500 ease-out ${

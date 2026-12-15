@@ -204,8 +204,8 @@ describe('the highlight follows a click immediately and does not fight playback'
     media.time = 9.1 // the player landed
     await frames(200)
     expect(active()).toBe(2)
-    media.time = 13.5 // and keeps playing: the next line takes over normally
-    await frames(200)
+    media.time = 13.5 // and keeps playing (4.4 s of it): the next line takes over normally
+    await frames(4400)
     expect(active()).toBe(3)
   })
 
@@ -369,5 +369,88 @@ describe('heldTime (where playback is right after a jump)', () => {
   it('survives garbage', () => {
     expect(heldTime({ target: Number.NaN, at: 0 }, 7, 10, true)).toEqual({ time: 7, held: false })
     expect(heldTime(hold, Number.NaN, 1100, true).held).toBe(true)
+  })
+})
+
+describe('while playing, frames only run while something on screen moves', () => {
+  let rafs = 0
+  const playFrom = (start: number): void => {
+    const t0 = performance.now()
+    media.paused = false
+    const video = document.querySelector('video')!
+    Object.defineProperty(video, 'currentTime', { configurable: true, get: () => start + (performance.now() - t0) / 1000, set: () => undefined })
+    video.dispatchEvent(new Event('play'))
+  }
+  beforeEach(() => {
+    rafs = 0
+    const raf = window.requestAnimationFrame
+    window.requestAnimationFrame = ((cb: FrameRequestCallback) => (rafs++, raf(cb))) as typeof window.requestAnimationFrame
+  })
+  const word = (): string => (rows()[0].querySelectorAll<HTMLElement>('.bl-w')[1].style.getPropertyValue('--p') || '')
+
+  it('line-synced lyrics: no frame loop between line starts, yet each line still switches on time', async () => {
+    await show()
+    bl().setLyrics(payload())
+    playFrom(2)
+    await frames(100)
+    expect(active()).toBe(0)
+    rafs = 0
+    await frames(2800) // t = 4.9 s: still line 1 (the old loop drew ~175 frames here)
+    expect(active()).toBe(0)
+    expect(rafs).toBeLessThanOrEqual(4)
+    await frames(150) // t = 5.05 s
+    expect(active()).toBe(1)
+  })
+
+  it('a playback rate is taken into account when sleeping until the next line', async () => {
+    await show()
+    bl().setLyrics(payload())
+    const video = document.querySelector('video')!
+    Object.defineProperty(video, 'playbackRate', { configurable: true, get: () => 2 })
+    const t0 = performance.now()
+    media.paused = false
+    Object.defineProperty(video, 'currentTime', { configurable: true, get: () => 2 + ((performance.now() - t0) / 1000) * 2, set: () => undefined })
+    video.dispatchEvent(new Event('play'))
+    await frames(1400) // t = 4.8 s
+    expect(active()).toBe(0)
+    await frames(150) // t = 5.1 s
+    expect(active()).toBe(1)
+  })
+
+  it('word-synced lyrics animate every frame during the sweep only, and end fully sung', async () => {
+    await show()
+    const lines: LyricLine[] = [
+      { time: 1, end: 3, text: 'one two', words: [{ time: 1, text: 'one ' }, { time: 2, text: 'two' }] },
+      { time: 8, text: 'later' }
+    ]
+    bl().setLyrics(payload({ lines }))
+    playFrom(1.5)
+    rafs = 0
+    await frames(1000) // t = 2.5: mid sweep of the second word
+    expect(rafs).toBeGreaterThan(40)
+    expect(Number(word())).toBeGreaterThan(0)
+    expect(Number(word())).toBeLessThan(112)
+    await frames(600) // t = 3.1: the line has been sung
+    expect(word()).toBe('112')
+    rafs = 0
+    await frames(3000) // t = 6.1: nothing moves until the next line
+    expect(rafs).toBeLessThanOrEqual(4)
+    expect(rows()[0].classList.contains('rest')).toBe(true) // still the active line, resting since end + 1 s
+  })
+
+  it('plain lyrics and Native mode draw nothing per frame while playing', async () => {
+    await show()
+    bl().setLyrics(payload({ status: 'plain', lines: [{ time: -1, text: 'just words' }] }))
+    playFrom(2)
+    await frames(100)
+    rafs = 0
+    await frames(3000)
+    expect(rafs).toBeLessThanOrEqual(4)
+    bl().setLyrics(payload())
+    bl().setConfig({ better: false })
+    await frames(100)
+    rafs = 0
+    await frames(3000)
+    expect(rafs).toBeLessThanOrEqual(4)
   })
 })

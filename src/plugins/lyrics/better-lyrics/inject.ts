@@ -94,6 +94,9 @@ export function betterLyricsBridge(h: BridgeHelpers): void {
   let tick = 0
   let lastNow = 0
   let raf = 0
+  let nextTimer = 0 // wakes the loop at the next line / word / resume boundary while nothing animates
+  let waited = false // the loop is sleeping between two changes of a running timeline (it used to keep spinning)
+  let frameDt = 1 / 60 // the last measured frame interval, reused for the first frame after such a sleep
   let destroyed = false
   let hookedVideo: any = null
   let artUrl = ''
@@ -462,6 +465,7 @@ export function betterLyricsBridge(h: BridgeHelpers): void {
     better = value
     if (!better) theater = false
     applyModes()
+    wake()
     if (notify) emit({ type: 'better', value: better })
   }
   const setTheater = (value: boolean): void => {
@@ -592,9 +596,23 @@ export function betterLyricsBridge(h: BridgeHelpers): void {
    * ~50 % of a CPU core and several hundred MB of extra memory at idle. Now a frame is only scheduled while lyrics are
    * visible AND something changes (playback running, scrolling, layout pending); everything that can change that
    * (events, setters, a 1 Hz safety timer) calls wake().
+   * Even while playing, frames only run while something actually moves (a word sweep, the scroll easing, a seek hold).
+   * Between those moments (unsynced or Native-mode lyrics, word animation off, gaps, a finished line) a single timeout
+   * wakes the loop at the next line start instead of drawing ~60 identical frames a second.
    */
   const wake = (): void => {
+    if (nextTimer) {
+      w.clearTimeout(nextTimer)
+      nextTimer = 0
+    }
     if (!raf && !destroyed && !doc.hidden) raf = w.requestAnimationFrame(frame)
+  }
+  const wakeIn = (ms: number): void => {
+    if (nextTimer) w.clearTimeout(nextTimer)
+    nextTimer = destroyed ? 0 : w.setTimeout(() => {
+      nextTimer = 0
+      wake()
+    }, Math.max(0, Math.min(ms, 2_147_000_000)))
   }
 
   const frame = (now: number): void => {
@@ -607,12 +625,18 @@ export function betterLyricsBridge(h: BridgeHelpers): void {
   const step = (now: number): boolean => {
     try {
       tick++
-      const dt = Math.min(0.064, Math.max(0.001, (now - lastNow) / 1000))
+      let dt = Math.min(0.064, Math.max(0.001, (now - lastNow) / 1000))
+      // Waking from a sleep inside a running timeline eases exactly like the continuous loop it replaces did.
+      if (waited) dt = frameDt
+      else if (now - lastNow < 64) frameDt = dt
+      waited = false
       lastNow = now
       if (!shown) return false
 
       if (layoutDirty) measure()
 
+      let animating = false
+      let wait = Infinity // ms until the next visible change when nothing animates in between
       if (isSynced()) {
         const playing = !!video && !video.paused && !video.ended
         const media = h.heldTime(seekHold, video ? video.currentTime : 0, performance.now(), playing)
@@ -635,6 +659,21 @@ export function betterLyricsBridge(h: BridgeHelpers): void {
           }
         }
         if (!following && performance.now() - manualAt > RESUME_AFTER_MS) resumeSync()
+        if (!following) wait = Math.max(0, manualAt + RESUME_AFTER_MS - performance.now()) + 1
+        // Native mode shows YouTube's own lyrics: nothing of ours is visible, so nothing needs to follow playback.
+        if (playing && better) {
+          const rate = video.playbackRate > 0 ? video.playbackRate : 1
+          const words = row && cfg.wordAnimation ? row.words : []
+          if (words.length > 0 && t >= words[0].start && t < words[words.length - 1].end) animating = true // the sweep
+          else {
+            let at = Infinity // lyric time of the next change: next line, first word of this one, or this line resting
+            const nextLine = data.lines[activeIdx + 1]
+            if (nextLine && Number.isFinite(nextLine.time)) at = nextLine.time
+            if (words.length > 0 && t < words[0].start) at = Math.min(at, words[0].start)
+            if (row && !row.rest) at = Math.min(at, row.end + 1)
+            if (at > t && at < Infinity) wait = Math.min(wait, ((at - t) / rate) * 1000 + 4)
+          }
+        }
       }
 
       const diff = target - pos
@@ -646,8 +685,12 @@ export function betterLyricsBridge(h: BridgeHelpers): void {
         inner.style.transform = 'translate3d(0,' + (-pos).toFixed(2) + 'px,0)'
       }
       snap = false
-      const playingNow = !!video && !video.paused && !video.ended
-      return playingNow || Math.abs(target - pos) > 0.2 || layoutDirty || !following || seekHold !== null
+      if (animating || Math.abs(target - pos) > 0.2 || layoutDirty || seekHold !== null) return true
+      if (wait < Infinity) {
+        waited = true
+        wakeIn(wait)
+      }
+      return false
     } catch {
       return false /* the 1 Hz timer wakes the loop again; never spin on an error */
     }
@@ -655,6 +698,7 @@ export function betterLyricsBridge(h: BridgeHelpers): void {
 
   const resizeObserver = new ResizeObserver(() => {
     layoutDirty = true
+    if (shown) wake()
   })
   resizeObserver.observe(root)
 
@@ -779,6 +823,8 @@ export function betterLyricsBridge(h: BridgeHelpers): void {
     destroy(): void {
       destroyed = true
       w.cancelAnimationFrame(raf)
+      if (nextTimer) w.clearTimeout(nextTimer)
+      nextTimer = 0
       disarmTick()
       if (layoutObserver) layoutObserver.disconnect()
       doc.removeEventListener('visibilitychange', onShow)
