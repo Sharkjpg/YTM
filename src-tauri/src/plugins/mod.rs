@@ -1,6 +1,8 @@
 pub mod appearance;
 pub mod discord;
+pub mod equalizer;
 pub mod hotkeys;
+pub mod http;
 pub mod lyrics;
 pub mod player_bar;
 pub mod scrobbler;
@@ -89,6 +91,7 @@ pub fn builtin_metas() -> Vec<PluginMeta> {
             default_enabled: true,
             defaults: vec![
                 ("port", SettingValue::Number(26538.0)),
+                ("requireToken", SettingValue::Bool(true)),
                 ("token", SettingValue::String(String::new())),
             ],
             fields: vec![
@@ -122,22 +125,28 @@ pub fn builtin_metas() -> Vec<PluginMeta> {
             secret_keys: vec![],
         },
         PluginMeta {
-            id: "equalizer",
+            id: equalizer::PLUGIN_ID,
             name: "Equalizer",
             description: "10-band WebAudio equalizer with presets.",
             default_enabled: false,
-            defaults: vec![("preset", SettingValue::String("flat".to_string()))],
+            defaults: {
+                let mut d = vec![
+                    ("preset", SettingValue::String("flat".to_string())),
+                    ("bassBoost", SettingValue::Number(0.0)),
+                    ("boost", SettingValue::Number(100.0)),
+                ];
+                d.extend(equalizer::BAND_KEYS.iter().map(|k| (*k, SettingValue::Number(0.0))));
+                d
+            },
             fields: vec![select_field(
                 "preset",
                 "Preset",
                 None,
-                vec![
-                    opt("flat", "Flat"),
-                    opt("bass", "Bass Boost"),
-                    opt("vocal", "Vocal"),
-                    opt("electronic", "Electronic"),
-                    opt("rock", "Rock"),
-                ],
+                equalizer::EQ_PRESETS
+                    .iter()
+                    .map(|p| opt(p.id, p.label))
+                    .chain(std::iter::once(opt("custom", "Custom")))
+                    .collect(),
             )],
             secret_keys: vec![],
         },
@@ -235,7 +244,12 @@ pub fn builtin_metas() -> Vec<PluginMeta> {
             name: "Sleep Timer",
             description: "Pause playback or close app after a countdown.",
             default_enabled: true,
-            defaults: vec![("minutes", SettingValue::Number(30.0))],
+            defaults: vec![
+                ("minutes", SettingValue::Number(30.0)),
+                ("duration", SettingValue::String("30".to_string())),
+                ("customMinutes", SettingValue::Number(45.0)),
+                ("afterAction", SettingValue::String("pause".to_string())),
+            ],
             fields: vec![num_field("minutes", "Default duration (minutes)", None, 1.0, 480.0)],
             secret_keys: vec![],
         },
@@ -371,12 +385,81 @@ pub fn collect_secret_keys() -> HashMap<String, HashSet<String>> {
     out
 }
 
+/// Plugins whose settings are free-form (the Appearance editor, shortcut maps, lyrics view options, player-bar
+/// switches): any key is accepted there, with sane values. Every other plugin only takes the keys it declares.
+const OPEN_KEY_PLUGINS: &[&str] = &["appearance", "hotkeys", "app-shortcuts", "lyrics", player_bar::PLUGIN_ID];
+const MAX_KEY_LEN: usize = 64;
+const MAX_STRING_LEN: usize = 50_000;
+
+fn field_key_type(f: &SettingField) -> Option<(&str, SettingValue)> {
+    match f {
+        SettingField::Boolean { key, .. } => Some((key, SettingValue::Bool(false))),
+        SettingField::Number { key, .. } | SettingField::Range { key, .. } => Some((key, SettingValue::Number(0.0))),
+        SettingField::Text { key, .. } | SettingField::Select { key, .. } => Some((key, SettingValue::String(String::new()))),
+        SettingField::Action { .. } | SettingField::Section { .. } => None,
+    }
+}
+
+fn same_type(a: &SettingValue, b: &SettingValue) -> bool {
+    std::mem::discriminant(a) == std::mem::discriminant(b)
+}
+
+/// Validates a settings patch from the UI or a backup: the plugin must exist; known keys must keep their value
+/// type; unknown keys are dropped unless the plugin's settings are free-form; numbers must be finite and strings
+/// bounded. Returns None for an unknown plugin.
+pub fn sanitize_patch(id: &str, patch: HashMap<String, SettingValue>) -> Option<HashMap<String, SettingValue>> {
+    let meta = builtin_metas().into_iter().find(|m| m.id == id)?;
+    let mut known: HashMap<&str, SettingValue> = meta.defaults.iter().map(|(k, v)| (*k, v.clone())).collect();
+    for f in &meta.fields {
+        if let Some((k, v)) = field_key_type(f) {
+            known.entry(k).or_insert(v);
+        }
+    }
+    let open = OPEN_KEY_PLUGINS.contains(&id);
+    Some(
+        patch
+            .into_iter()
+            .filter(|(k, v)| {
+                if k.is_empty() || k.len() > MAX_KEY_LEN {
+                    return false;
+                }
+                let value_ok = match v {
+                    SettingValue::Number(n) => n.is_finite(),
+                    SettingValue::String(s) => s.len() <= MAX_STRING_LEN,
+                    SettingValue::Bool(_) => true,
+                };
+                value_ok
+                    && match known.get(k.as_str()) {
+                        Some(default) => same_type(default, v),
+                        None => open,
+                    }
+            })
+            .collect(),
+    )
+}
+
+pub fn plugin_exists(id: &str) -> bool {
+    builtin_metas().iter().any(|m| m.id == id)
+}
+
+/// Effective settings of every plugin (defaults overlaid with the saved values), unmasked.
+pub fn effective_settings(store: &SettingsStore) -> Vec<(String, bool, HashMap<String, SettingValue>)> {
+    builtin_metas()
+        .into_iter()
+        .map(|meta| {
+            let rec = store.get_plugin(meta.id);
+            let mut settings: HashMap<String, SettingValue> =
+                meta.defaults.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+            settings.extend(rec.settings.unwrap_or_default());
+            (meta.id.to_string(), rec.enabled.unwrap_or(meta.default_enabled), settings)
+        })
+        .collect()
+}
+
 pub fn list_plugins(
     store: &SettingsStore,
     mask_secrets: bool,
-    stream_deck_clients: usize,
-    stream_deck_port: u16,
-    hotkey_problems: &str,
+    status_of: &dyn Fn(&str) -> HashMap<String, SettingValue>,
 ) -> Vec<PluginInfo> {
     builtin_metas()
         .into_iter()
@@ -401,14 +484,6 @@ pub fn list_plugins(
                     }
                 }
             }
-            let mut status = HashMap::new();
-            if meta.id == "stream-deck-api" {
-                status.insert("port".to_string(), SettingValue::Number(stream_deck_port as f64));
-                status.insert("clients".to_string(), SettingValue::Number(stream_deck_clients as f64));
-            }
-            if meta.id == hotkeys::PLUGIN_ID {
-                status.insert("problems".to_string(), SettingValue::String(hotkey_problems.to_string()));
-            }
             PluginInfo {
                 id: meta.id.to_string(),
                 name: meta.name.to_string(),
@@ -416,8 +491,31 @@ pub fn list_plugins(
                 enabled,
                 settings,
                 fields: meta.fields,
-                status,
+                status: status_of(meta.id),
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_patch_checks_plugin_keys_and_types() {
+        assert!(sanitize_patch("no-such-plugin", HashMap::new()).is_none());
+        let patch = HashMap::from([
+            ("port".to_string(), SettingValue::Number(3000.0)),
+            ("requireToken".to_string(), SettingValue::Bool(false)),
+            ("bogus".to_string(), SettingValue::Bool(true)),
+            ("token".to_string(), SettingValue::Number(1.0)),
+        ]);
+        let clean = sanitize_patch("stream-deck-api", patch).unwrap();
+        assert_eq!(clean.len(), 2);
+        assert!(clean.contains_key("port") && clean.contains_key("requireToken"));
+        let open = sanitize_patch("appearance", HashMap::from([("anything".to_string(), SettingValue::Bool(true))])).unwrap();
+        assert_eq!(open.len(), 1);
+        let nan = sanitize_patch("equalizer", HashMap::from([("band0".to_string(), SettingValue::Number(f64::NAN))])).unwrap();
+        assert!(nan.is_empty());
+    }
 }
