@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PlayStore } from '../src/plugins/listening-stats/store'
 import { PlayIndex, SAME_LISTEN_WINDOW_MS, listenThreshold, mergePlays, normalizePlay, parseHistoryLines, serializePlay } from '../src/shared/listening'
 import type { PlayRecord } from '../src/shared/listening'
@@ -253,6 +253,40 @@ describe('history file: append, import, re-import', () => {
     expect(await store.readAll()).toHaveLength(1)
     store.append(live('abcdefghijk', 2000)) // starts on a fresh line, so the damaged fragment does not swallow it
     expect((await store.readAll()).map((p) => p.playedAt)).toEqual([1000, 2000])
+  })
+
+  it('a Recap range switch re-uses the parsed history; writes keep it current, other changes drop it', async () => {
+    const file = join(dir, 'h.jsonl')
+    const store = new PlayStore(file)
+    store.append(live('abcdefghijk', 1000))
+    const first = await store.readAll()
+    expect(await store.readAll()).toBe(first) // same parsed array: the file was not read and parsed again
+    store.append(live('abcdefghijk', 5_000_000))
+    const afterAppend = await store.readAll()
+    expect(afterAppend).toBe(first)
+    expect(afterAppend.map((p) => p.playedAt)).toEqual([1000, 5_000_000])
+    await store.importPlays([{ ...live('bbbbbbbbbbb', 9_000_000), source: 'takeout' }])
+    expect((await store.readAll()).map((p) => p.videoId)).toEqual(['abcdefghijk', 'abcdefghijk', 'bbbbbbbbbbb'])
+    expect(await store.readAll()).toEqual(parseHistoryLines(readFileSync(file, 'utf8')))
+    writeFileSync(file, readFileSync(file, 'utf8') + serializePlay(live('ccccccccccc', 10_000_000)), 'utf8') // changed elsewhere
+    expect((await store.readAll()).map((p) => p.videoId)).toContain('ccccccccccc')
+    store.clear()
+    expect(await store.readAll()).toEqual([])
+  })
+
+  it('holds no parsed history once the Recap has not asked for a while', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const store = new PlayStore(join(dir, 'h.jsonl'))
+      store.append(live('abcdefghijk', 1000))
+      const first = await store.readAll()
+      vi.advanceTimersByTime(3 * 60_000)
+      const again = await store.readAll()
+      expect(again).not.toBe(first)
+      expect(again).toEqual(first)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('clear removes the file', async () => {
