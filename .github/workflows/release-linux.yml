@@ -23,7 +23,11 @@ jobs:
     env:
       TAG: ${{ github.event.inputs.tag || github.ref_name }}
     steps:
+      # A manual run builds the tag it was given, not the default branch.
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
