@@ -1,10 +1,15 @@
 import { net } from 'electron'
+import { join } from 'node:path'
 import type { PluginDefinition } from '../types'
+import { QUEUE_BATCH, ScrobbleQueue } from './queue'
+import type { ScrobbleService } from './queue'
 import {
   LASTFM_URL,
   LISTENBRAINZ_URL,
+  buildLastfmBatchBody,
   buildLastfmBody,
   buildLastfmSessionBody,
+  buildListenBrainzBatchPayload,
   buildListenBrainzPayload
 } from './services'
 import type { LastfmAuth, ListenType } from './services'
@@ -41,6 +46,14 @@ export const scrobblerPlugin: PluginDefinition = {
   start(ctx) {
     const { store } = ctx.services
     const failures = new Map<string, string>()
+    // Scrobbles that failed (offline, service down) wait here and are retried; see queue.ts.
+    const queue = new ScrobbleQueue(join(ctx.services.userDataPath, 'scrobble-queue.json'))
+    const RETRY_MIN_MS = 60_000
+    const RETRY_MAX_MS = 30 * 60_000
+    let retryDelay = RETRY_MIN_MS
+    let retryTimer: NodeJS.Timeout | null = null
+    let stopped = false
+    const flushing = new Set<ScrobbleService>()
 
     const refreshStatus = (): void => {
       const s = ctx.settings.get()
@@ -53,18 +66,90 @@ export const scrobblerPlugin: PluginDefinition = {
       )
     }
 
-    const post = async (service: string, run: () => Promise<Response>): Promise<void> => {
+    /** 'ok', 'retry' (worth sending again later: offline, server trouble, rate limit, credentials) or 'drop' (rejected as is). */
+    type Outcome = 'ok' | 'retry' | 'drop'
+    const post = async (service: string, run: () => Promise<Response>): Promise<Outcome> => {
+      let outcome: Outcome = 'ok'
       try {
         const res = await run()
         // 401/403 means the stored credentials are wrong or were revoked: say so plainly instead of "HTTP 403".
-        if (res.status === 401 || res.status === 403) throw new Error('Auth error: check the token / session key')
-        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        if (res.status === 401 || res.status === 403) {
+          outcome = 'retry'
+          throw new Error('Auth error: check the token / session key')
+        }
+        if (!res.ok) {
+          outcome = res.status === 429 || res.status >= 500 ? 'retry' : 'drop'
+          throw new Error(`HTTP ${res.status}`)
+        }
         failures.delete(service)
       } catch (err) {
+        if (outcome === 'ok') outcome = 'retry' // no answer at all (offline, timeout)
         failures.set(service, `${service}: ${err instanceof Error ? err.message : 'failed'}`)
         ctx.log(`${service} request failed`, err instanceof Error ? err.message : err)
       }
       refreshStatus()
+      return outcome
+    }
+
+    const scheduleRetry = (): void => {
+      if (retryTimer || stopped || queue.size === 0) return
+      retryTimer = setTimeout(() => {
+        retryTimer = null
+        retryDelay = Math.min(RETRY_MAX_MS, retryDelay * 2) // backs off until a request gets through again
+        void flush('lastfm')
+        void flush('listenbrainz')
+      }, retryDelay)
+      retryTimer.unref?.()
+    }
+
+    /** Sends the oldest queued scrobbles of one service, one batch at a time, while the service accepts them. */
+    const flush = async (service: ScrobbleService): Promise<void> => {
+      if (stopped || flushing.has(service)) return
+      const batch = queue.take(service, QUEUE_BATCH)
+      if (batch.length === 0) return
+      let run: (() => Promise<Response>) | null = null
+      if (service === 'lastfm') {
+        const auth = lastfmAuth()
+        if (auth)
+          run = () =>
+            net.fetch(LASTFM_URL, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+              body: buildLastfmBatchBody(batch, auth).toString(),
+              signal: AbortSignal.timeout(15_000)
+            })
+      } else {
+        const token = String(ctx.settings.get().listenbrainzToken).trim()
+        if (token)
+          run = () =>
+            net.fetch(LISTENBRAINZ_URL, {
+              method: 'POST',
+              headers: { Authorization: `Token ${token}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify(buildListenBrainzBatchPayload(batch)),
+              signal: AbortSignal.timeout(15_000)
+            })
+      }
+      if (!run) return // not configured (any more): kept until it is
+      flushing.add(service)
+      const outcome = await post(service === 'lastfm' ? 'Last.fm' : 'ListenBrainz', run)
+      flushing.delete(service)
+      if (outcome === 'retry') return scheduleRetry()
+      queue.remove(batch) // delivered, or refused for good (retrying the same request cannot help)
+      if (outcome === 'ok') {
+        retryDelay = RETRY_MIN_MS
+        if (queue.count(service) > 0) void flush(service)
+      }
+    }
+
+    /** Back online (a request just went through): send what is waiting. */
+    const delivered = (service: ScrobbleService, outcome: Outcome): void => {
+      if (outcome !== 'ok') return
+      retryDelay = RETRY_MIN_MS
+      if (queue.count(service) > 0) void flush(service)
+    }
+    const enqueue = (service: ScrobbleService, track: ScrobbleTrack, startedAt: number): void => {
+      queue.add({ service, track, startedAt })
+      scheduleRetry()
     }
 
     const lastfmAuth = (): LastfmAuth | null => {
@@ -75,40 +160,46 @@ export const scrobblerPlugin: PluginDefinition = {
       return apiKey && secret && sessionKey ? { apiKey, secret, sessionKey } : null
     }
 
-    const submitListenBrainz = (type: ListenType, track: ScrobbleTrack, listenedAt?: number): void => {
+    const submitListenBrainz = async (type: ListenType, track: ScrobbleTrack, listenedAt?: number): Promise<void> => {
       const token = String(ctx.settings.get().listenbrainzToken).trim()
       if (!token) return
-      void post('ListenBrainz', () =>
+      const at = listenedAt ?? Math.floor(Date.now() / 1000)
+      const outcome = await post('ListenBrainz', () =>
         net.fetch(LISTENBRAINZ_URL, {
           method: 'POST',
           headers: { Authorization: `Token ${token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify(buildListenBrainzPayload(type, track, listenedAt)),
+          body: JSON.stringify(buildListenBrainzPayload(type, track, at)),
           signal: AbortSignal.timeout(10_000)
         })
       )
+      if (type === 'single' && outcome === 'retry' && !stopped) enqueue('listenbrainz', track, at)
+      else delivered('listenbrainz', outcome)
     }
 
-    const submitLastfm = (method: 'track.scrobble' | 'track.updateNowPlaying', track: ScrobbleTrack, startedAt?: number): void => {
+    const submitLastfm = async (method: 'track.scrobble' | 'track.updateNowPlaying', track: ScrobbleTrack, startedAt?: number): Promise<void> => {
       const auth = lastfmAuth()
       if (!auth) return
-      void post('Last.fm', () =>
+      const at = startedAt ?? Math.floor(Date.now() / 1000)
+      const outcome = await post('Last.fm', () =>
         net.fetch(LASTFM_URL, {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: buildLastfmBody(method, track, auth, startedAt).toString(),
+          body: buildLastfmBody(method, track, auth, at).toString(),
           signal: AbortSignal.timeout(10_000)
         })
       )
+      if (method === 'track.scrobble' && outcome === 'retry' && !stopped) enqueue('lastfm', track, at)
+      else delivered('lastfm', outcome)
     }
 
     const tracker = new ScrobbleTracker({
       nowPlaying(track) {
-        submitListenBrainz('playing_now', track)
-        submitLastfm('track.updateNowPlaying', track)
+        void submitListenBrainz('playing_now', track)
+        void submitLastfm('track.updateNowPlaying', track)
       },
       scrobble(track, startedAt) {
-        submitListenBrainz('single', track, startedAt)
-        submitLastfm('track.scrobble', track, startedAt)
+        void submitListenBrainz('single', track, startedAt)
+        void submitLastfm('track.scrobble', track, startedAt)
       }
     })
 
@@ -137,14 +228,22 @@ export const scrobblerPlugin: PluginDefinition = {
         if (!key) throw new Error(json.message ?? 'login failed')
         failures.delete('Last.fm')
         ctx.settings.set({ lastfmSession: key, lastfmPassword: '' }) // the password is never kept
+        delivered('lastfm', 'ok') // a fresh session: send what waited for it
       } catch (err) {
         failures.set('Last.fm', `Last.fm: ${err instanceof Error ? err.message : 'login failed'}`)
+        ctx.settings.set({ lastfmPassword: '' }) // a failed attempt does not keep the password either
       }
       refreshStatus()
     })
 
     ctx.settings.onChange(refreshStatus)
     refreshStatus()
-    return () => unsubscribe()
+    scheduleRetry() // scrobbles left over from the last session
+    return () => {
+      stopped = true
+      if (retryTimer) clearTimeout(retryTimer)
+      retryTimer = null
+      unsubscribe()
+    }
   }
 }
