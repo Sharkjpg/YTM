@@ -74,6 +74,17 @@ export function userAgentForMode(mode: SignInUaMode): string {
   return mode === 'firefox' ? buildFirefoxUserAgent() : buildChromeUserAgent()
 }
 
+/** The Chrome identity's header strings, built once per Chromium version (not on every request). */
+let chromeIdentity: { version: string; userAgent: string; hints: [string, string][]; hintNames: Set<string> } | null = null
+
+function chromeHeaders(version: string): NonNullable<typeof chromeIdentity> {
+  if (chromeIdentity?.version !== version) {
+    const hints = Object.entries(buildClientHintHeaders(version))
+    chromeIdentity = { version, userAgent: buildChromeUserAgent(version), hints, hintNames: new Set(hints.map(([k]) => k)) }
+  }
+  return chromeIdentity
+}
+
 /** Remove any header (case-insensitive) that would reveal Electron or the app name. */
 export function sanitizeRequestHeaders(
   headers: Record<string, string | string[]>,
@@ -81,16 +92,16 @@ export function sanitizeRequestHeaders(
   mode: SignInUaMode = 'chrome'
 ): Record<string, string | string[]> {
   const out: Record<string, string | string[]> = {}
-  const hints = buildClientHintHeaders(version)
+  const chrome = chromeHeaders(version)
   for (const [key, value] of Object.entries(headers)) {
     const lower = key.toLowerCase()
     if (lower === 'user-agent') continue
     // Chrome identity: replace the hints with the matching set. Firefox identity: Firefox sends no client hints at all.
-    if (lower in hints || (mode === 'firefox' && lower.startsWith('sec-ch-'))) continue
+    if (chrome.hintNames.has(lower) || (mode === 'firefox' && lower.startsWith('sec-ch-'))) continue
     out[key] = value
   }
-  out['User-Agent'] = mode === 'firefox' ? buildFirefoxUserAgent() : buildChromeUserAgent(version)
-  if (mode === 'chrome') for (const [k, v] of Object.entries(hints)) out[k] = v
+  out['User-Agent'] = mode === 'firefox' ? buildFirefoxUserAgent() : chrome.userAgent
+  if (mode === 'chrome') for (const [k, v] of chrome.hints) out[k] = v
   return out
 }
 
@@ -104,9 +115,14 @@ const HEADER_FILTER_URLS = [
   '*://*.googlevideo.com/*'
 ]
 
-/** Applies the clean UA + client hints to a session (default session and persist:ytm). */
-export function applyUserAgentToSession(ses: Session): void {
+/**
+ * Applies the clean UA + client hints to a session. `headers: false` sets only the session's User-Agent: the default
+ * session hosts this app's own pages and the artwork they show, where no Google check looks at the client hints, so it
+ * needs no per-request header hook (persist:ytm, which the music view and the sign-in window use, keeps it).
+ */
+export function applyUserAgentToSession(ses: Session, options: { headers?: boolean } = {}): void {
   ses.setUserAgent(buildChromeUserAgent(), 'en-US,en')
+  if (options.headers === false) return
   ses.webRequest.onBeforeSendHeaders({ urls: HEADER_FILTER_URLS }, (details, callback) => {
     // The sign-in window shares this session; its requests follow the identity it registered (see signin-window.ts).
     const mode = (details.webContentsId !== undefined && contentsMode.get(details.webContentsId)) || 'chrome'

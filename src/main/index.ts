@@ -93,8 +93,9 @@ async function bootstrap(): Promise<void> {
   const secretBox = electronSecretBox(safeStorage)
   await settings.unlockSecrets(secretBox)
 
-  // --- sign-in hardening: clean UA on every session we use
-  applyUserAgentToSession(session.defaultSession)
+  // --- sign-in hardening: clean UA on every session we use. The default session only hosts this app's own pages (and the
+  // artwork they show); Google sign-in and the player run on persist:ytm, so only that one rewrites every request's headers.
+  applyUserAgentToSession(session.defaultSession, { headers: false })
   const ytmSession = session.fromPartition(YTM_PARTITION)
   applyUserAgentToSession(ytmSession)
   stopCookies = enableCookiePersistence(ytmSession)

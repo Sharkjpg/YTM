@@ -276,3 +276,21 @@ describe('cookie import (JSON / cookies.txt)', () => {
     expect(hasGoogleSession(r.cookies)).toBe(false)
   })
 })
+
+describe('UA header rewriting cost', () => {
+  it('only the music session rewrites every request; the default session (our own UI) just sets its UA', () => {
+    const index = src('src/main/index.ts')
+    expect(index).toMatch(/applyUserAgentToSession\(session\.defaultSession, \{ headers: false \}\)/)
+    expect(index).toMatch(/applyUserAgentToSession\(ytmSession\)/)
+  })
+
+  it('the precomputed headers follow the version asked for and stay identical between requests', () => {
+    const a = sanitizeRequestHeaders({ Accept: '*/*' }, V)
+    expect(sanitizeRequestHeaders({ Accept: '*/*' }, V)).toEqual(a)
+    expect(a['User-Agent']).toBe(buildChromeUserAgent(V))
+    expect(a['sec-ch-ua']).toBe(buildClientHintHeaders(V)['sec-ch-ua'])
+    const b = sanitizeRequestHeaders({}, '147.0.1.2')
+    expect(b['User-Agent']).toContain('Chrome/147.0.0.0')
+    expect(sanitizeRequestHeaders({}, V)['User-Agent']).toContain('Chrome/146.0.0.0')
+  })
+})
