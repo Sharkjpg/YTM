@@ -2,7 +2,7 @@ import { ipcMain } from 'electron'
 import type { WebContents } from 'electron'
 import { IPC } from '../../../shared/constants'
 import type { BridgeCommand, PageSnapshot } from '../../../shared/types'
-import { sanitizeSnapshot } from '../../security/validators'
+import { sanitizeProgress, sanitizeSnapshot } from '../../security/validators'
 import { isYtmUrl } from '../../session/navigation-guard'
 import type { PageBridge } from '../types'
 
@@ -38,17 +38,27 @@ export function attachEditingRelay(getContents: () => WebContents | null, onChan
   return () => ipcMain.removeListener(IPC.ytmEditing, handler)
 }
 
-/** Forwards snapshots pushed by the in-page bridge (via the isolated preload) to `onSnapshot`. */
+/**
+ * Forwards snapshots pushed by the in-page bridge (via the isolated preload) to `onSnapshot`, and its position-only
+ * messages (`{ t }`, sent for timeupdate) to `onProgress`.
+ */
 export function attachStateRelay(
   getContents: () => WebContents | null,
-  onSnapshot: (snapshot: PageSnapshot) => void
+  onSnapshot: (snapshot: PageSnapshot) => void,
+  onProgress?: (currentTime: number) => void
 ): () => void {
   const handler = (event: Electron.IpcMainEvent, json: unknown): void => {
     const wc = getContents()
     if (!wc || event.sender !== wc || typeof json !== 'string' || json.length > 20_000) return
     if (event.senderFrame !== wc.mainFrame || !isYtmUrl(event.senderFrame?.url ?? '')) return
     try {
-      const snapshot = sanitizeSnapshot(JSON.parse(json))
+      const data: unknown = JSON.parse(json)
+      const progress = sanitizeProgress(data)
+      if (progress !== null) {
+        onProgress?.(progress)
+        return
+      }
+      const snapshot = sanitizeSnapshot(data)
       if (snapshot) onSnapshot(snapshot)
     } catch (err) {
       console.warn('[ytm-bridge] bad snapshot', err)

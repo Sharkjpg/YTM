@@ -176,6 +176,40 @@ describe('player bridge (in-page)', () => {
     expect(events.length).toBe(before + 1)
   })
 
+  it('timeupdate pushes only the position ({t}); a full snapshot still goes out every 5 s', () => {
+    const { video } = setupDom()
+    let clock = 10_000
+    const now = vi.spyOn(performance, 'now').mockImplementation(() => clock)
+    try {
+      const events: any[] = []
+      window.addEventListener('__ytmd:state', (e) => events.push(JSON.parse((e as CustomEvent).detail)))
+      inject()
+      const start = events.length
+      expect(events.at(-1)).toHaveProperty('title') // the initial full snapshot
+      let position = 12.34
+      Object.defineProperty(video, 'currentTime', { get: () => position, configurable: true })
+      clock += 600
+      video.dispatchEvent(new Event('timeupdate'))
+      expect(events.slice(start)).toEqual([{ t: 12.3 }])
+      clock += 100
+      position = 13
+      video.dispatchEvent(new Event('timeupdate')) // throttled
+      expect(events.length).toBe(start + 1)
+      clock += 500
+      video.dispatchEvent(new Event('timeupdate'))
+      expect(events.at(-1)).toEqual({ t: 13 })
+      clock += 500
+      video.dispatchEvent(new Event('timeupdate')) // same position: nothing sent
+      expect(events.length).toBe(start + 2)
+      clock += 5000
+      position = 19
+      video.dispatchEvent(new Event('timeupdate'))
+      expect(events.at(-1)).toMatchObject({ currentTime: 19, title: expect.any(String) }) // the periodic full snapshot
+    } finally {
+      now.mockRestore()
+    }
+  })
+
   it('installs at document start, before <html> exists (the preload runs that early)', () => {
     const html = document.documentElement
     document.removeChild(html)

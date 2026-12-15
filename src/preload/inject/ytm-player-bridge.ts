@@ -253,6 +253,8 @@ export function playerBridge(): void {
 
   // ------------------------------------------------------------------- emit
   let lastJson = ''
+  let lastFullAt = 0
+  let lastProgress = -1
   const emit = (force?: boolean): void => {
     let snap
     try {
@@ -260,11 +262,25 @@ export function playerBridge(): void {
     } catch {
       return
     }
+    lastFullAt = performance.now()
+    lastProgress = snap.currentTime
     if (snap.volume > 0) lastAudible = snap.volume
     const json = JSON.stringify(snap)
     if (!force && json === lastJson) return
     lastJson = json
     window.dispatchEvent(new CustomEvent(STATE_EVENT, { detail: json }))
+  }
+
+  // Position-only push for timeupdate: a full snapshot (player API, mediaSession, DOM reads, JSON compare) twice a second
+  // just to move the clock is wasted work, so only {t} is sent. A full snapshot still goes out at least every 5 s while
+  // playing, as a safety net for anything that changes without a media event or a player-bar mutation.
+  const emitProgress = (): void => {
+    if (performance.now() - lastFullAt >= 5000) return emit()
+    const v = getVideo()
+    const t = Math.round((v ? v.currentTime || 0 : 0) * 10) / 10
+    if (t === lastProgress) return
+    lastProgress = t
+    window.dispatchEvent(new CustomEvent(STATE_EVENT, { detail: JSON.stringify({ t }) }))
   }
 
   const lateRefresh = (): void => {
@@ -299,6 +315,7 @@ export function playerBridge(): void {
       const now = performance.now()
       if (now - lastTimeUpdate < (v.playbackRate === 1 ? 480 : 230)) return
       lastTimeUpdate = now
+      return emitProgress()
     }
     emit()
     if (name === 'loadedmetadata' || name === 'emptied' || name === 'durationchange') lateRefresh()

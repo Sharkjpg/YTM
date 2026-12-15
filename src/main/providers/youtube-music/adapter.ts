@@ -27,6 +27,11 @@ export class YouTubeMusicProvider implements MusicProviderAdapter {
     })
   }
 
+  /** Position-only update pushed by the page between full snapshots (timeupdate). */
+  handleProgress(currentTime: number): void {
+    this.store.update({ currentTime })
+  }
+
   getState(): PlayerState {
     return this.store.getState()
   }

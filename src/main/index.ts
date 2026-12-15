@@ -159,7 +159,11 @@ async function bootstrap(): Promise<void> {
   store.onChange(({ state, changed }) => {
     if (changed.includes('isPlaying')) wm.setPlaybackActive(state.isPlaying)
   })
-  const stopState = attachStateRelay(() => wm.ytmContents(), (snapshot) => ytm.handleSnapshot(snapshot))
+  const stopState = attachStateRelay(
+    () => wm.ytmContents(),
+    (snapshot) => ytm.handleSnapshot(snapshot),
+    (currentTime) => ytm.handleProgress(currentTime)
+  )
   const stopEditing = attachEditingRelay(() => wm.ytmContents(), (editing) => (wm.ytmEditing = editing))
   stopRelay = () => {
     stopState()

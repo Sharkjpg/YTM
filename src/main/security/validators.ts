@@ -171,6 +171,17 @@ const num = (v: unknown, min: number, max: number): number => {
  * The player snapshot originates in a third-party web page. Never trust its shape:
  * rebuild it field by field with strict types, lengths and ranges.
  */
+/**
+ * The page bridge's position-only message, `{ t: seconds }` (sent for timeupdate instead of a full snapshot). Returns the
+ * position, or null for anything else (including a full snapshot, which never has exactly this one key).
+ */
+export function sanitizeProgress(raw: unknown): number | null {
+  if (!isPlainObject(raw)) return null
+  const keys = Object.keys(raw)
+  if (keys.length !== 1 || keys[0] !== 't' || typeof raw.t !== 'number' || !Number.isFinite(raw.t)) return null
+  return num(raw.t, 0, 86400)
+}
+
 export function sanitizeSnapshot(raw: unknown): PageSnapshot | null {
   if (!isPlainObject(raw)) return null
   const videoId = typeof raw.videoId === 'string' && /^[\w-]{0,20}$/.test(raw.videoId) ? raw.videoId : ''
