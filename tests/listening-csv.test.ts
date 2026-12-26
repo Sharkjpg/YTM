@@ -1,8 +1,21 @@
 /** Tests for the listening-history CSV export: the text format and reading the unsaved listen. */
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
+import { listeningStatsPlugin } from '../src/plugins/listening-stats'
 import { PlayCounter } from '../src/plugins/listening-stats/counter'
 import type { PlayRecord } from '../src/shared/listening'
 import { listeningCsv } from '../src/shared/listening-csv'
+
+/** Where the mocked save dialog points; set by the export test. */
+const dialogTarget = vi.hoisted(() => ({ path: '' }))
+// Only the Electron parts the plugin touches on start and export.
+vi.mock('electron', () => ({
+  app: {},
+  dialog: { showSaveDialog: async () => ({ canceled: false, filePath: dialogTarget.path }) },
+  ipcMain: { handle: () => {}, on: () => {}, removeHandler: () => {}, removeListener: () => {} }
+}))
 
 /** A stored record with selected fields replaced. */
 const play = (over: Partial<PlayRecord> = {}): PlayRecord => ({
@@ -46,5 +59,37 @@ describe('PlayCounter.pending', () => {
     counter.update({ ...state, currentTime: 2 })
     expect(counter.pending()).toMatchObject({ playedAt: 1000, listenedSeconds: 2 })
     expect(sink).not.toHaveBeenCalled()
+  })
+})
+// The listen in progress is not in the file yet; its exported row must still look like a saved one.
+describe('export command', () => {
+  it('cleans the unsaved listen the same way as a stored one', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ytm-csv-'))
+    dialogTarget.path = join(dir, 'out.csv')
+    let listen: (e: { state: object }) => void = () => {}
+    let exportCsv: () => unknown = () => {}
+    // Minimal plugin context: capture the player-state listener and the export command.
+    const ctx = {
+      services: {
+        userDataPath: dir,
+        windows: { mainWindow: null, ytmContents: () => null, closeRecap: () => {} },
+        store: { onChange: (fn: typeof listen) => ((listen = fn), () => {}) }
+      },
+      settings: { get: () => ({}) },
+      setStatus: () => {},
+      onAction: () => {},
+      log: () => {},
+      registerCommands: (list: { id: string; run: () => unknown }[]) => (exportCsv = list.find((c) => c.id === 'listening:export')!.run)
+    }
+    const stop = await listeningStatsPlugin.start(ctx as never)
+    const state = { hasTrack: true, isAd: false, videoId: 'abcdefghijk', title: '\t=1+1\n x', artist: '', album: '', artworkUrl: 'data:x', duration: 4, isPlaying: true }
+    listen({ state: { ...state, currentTime: 0 } })
+    listen({ state: { ...state, currentTime: 2 } }) // half of a 4 s track: counted, still playing
+    await exportCsv()
+    const row = readFileSync(dialogTarget.path, 'utf8').split('\r\n')[1]
+    expect(row).toContain(",'=1+1 x,,,2,4,live,abcdefghijk,") // whitespace collapsed, formula guard applied, data: URL dropped
+    expect(row.endsWith(',abcdefghijk,')).toBe(true)
+    ;(stop as () => void)()
+    rmSync(dir, { recursive: true, force: true })
   })
 })

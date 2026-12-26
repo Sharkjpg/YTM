@@ -221,7 +221,11 @@ function StatusBadge({ plugin }: { plugin: PluginInfo }): React.JSX.Element | nu
   if (plugin.id === 'sleep-timer' && s.active)
     return (
       <span className="rounded-full bg-accent/20 px-2 py-0.5 text-[11px] text-fg">
-        ⏾ {String(s.mode)} · {String(s.remaining)} left{s.fading ? ' · fading' : ''}
+        {/* Badge text for a running sleep timer: the mode, the time or songs left,
+         * and a fading marker. */}
+        {/* A song count waiting on earlier songs reports the same text as mode and remaining: print it only once. */}
+        ⏾ {s.mode === s.remaining ? '' : `${String(s.mode)} · `}
+        {String(s.remaining)} left{s.fading ? ' · fading' : ''}
       </span>
     )
   return null
