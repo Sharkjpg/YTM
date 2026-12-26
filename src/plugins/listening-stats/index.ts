@@ -135,6 +135,7 @@ export const listeningStatsPlugin: PluginDefinition = {
       const options = { title: 'Export listening history', defaultPath: 'listening-history.csv', filters: [{ name: 'CSV', extensions: ['csv'] }] }
       try {
         const picked = windows.mainWindow ? await dialog.showSaveDialog(windows.mainWindow, options) : await dialog.showSaveDialog(options) // modal if there is a window
+        // Stop here unless the user confirmed a destination in the save dialog.
         if (picked.canceled || !picked.filePath) return // cancelled or no path: read and write nothing
         // Taken before the read, so a listen that ends while the file is being read is not missed ...
         const pending = counter.pending()
@@ -160,6 +161,7 @@ export const listeningStatsPlugin: PluginDefinition = {
     })
 
     ctx.registerCommands([
+      // Palette entry that opens the Listening Recap window.
       { id: 'recap:open', title: 'Open Listening Recap', group: 'App', keywords: 'stats statistics wrapped top songs artists minutes history', run: () => windows.openRecap() },
       { id: 'listening:export', title: 'Export listening history', group: 'App', keywords: 'csv spreadsheet excel save stats', run: exportCsv } // palette entry for the export above
     ])
