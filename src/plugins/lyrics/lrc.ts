@@ -101,6 +101,24 @@ export function parseLrc(source: string): LyricLine[] {
   return lines
 }
 
+/**
+ * Synced lines -> "[mm:ss.xx]text" LRC, one line each; blank lines (instrumental gaps) keep their stamp.
+ * Uses the lines' own times, never the per-song sync offset: that is a local playback correction, not part of the song.
+ */
+export function toLrc(lines: readonly LyricLine[]): string {
+  const two = (n: number): string => String(n).padStart(2, '0')
+  return lines
+    .map((line) => {
+      // Round to centiseconds BEFORE splitting, so 59.999 s carries into the minute instead of printing ":60".
+      const cs = Math.max(0, Math.round(line.time * 100))
+      // LRC has no hour field: minutes simply keep counting past 59.
+      const stamp = `${two(Math.floor(cs / 6000))}:${two(Math.floor(cs / 100) % 60)}.${two(cs % 100)}`
+      // A line break inside a text would start an unstamped line, so it becomes a space.
+      return `[${stamp}]${line.text.replace(/[\r\n]+/g, ' ')}`
+    })
+    .join('\n')
+}
+
 /** Plain text -> display lines (no timing). */
 export function plainToLines(text: string): LyricLine[] {
   return text

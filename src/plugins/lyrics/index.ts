@@ -1,4 +1,4 @@
-import { app, net } from 'electron'
+import { Notification, app, clipboard, net } from 'electron'
 import { join } from 'node:path'
 import { execInPage, whenYtmSettled } from '../../main/page-injector'
 import { IDLE_LYRICS, getLyrics, setLyrics } from '../../main/lyrics-state'
@@ -10,7 +10,7 @@ import type { PageLyrics } from './better-lyrics/inject'
 import { BETTER_LYRICS_CSS } from './better-lyrics/css'
 import { bridgeSource } from './better-lyrics/source'
 import { LyricsCache } from './cache'
-import { cleanTitle, plainToLines, trackKey } from './lrc'
+import { cleanTitle, plainToLines, toLrc, trackKey } from './lrc'
 import { fetchLrclib } from './lrclib'
 import { OffsetStore } from './offsets'
 import { attachLyricsPageRelay } from './relay'
@@ -299,7 +299,25 @@ export const lyricsPlugin: PluginDefinition = {
       if (wc && !wc.isDestroyed()) execInPage(wc, code)
     }
 
+    /** Puts the current song's lyrics on the clipboard: LRC when synced, bare lines when not. */
+    const copyLyrics = async (): Promise<void> => {
+      const { status, key, lines } = getLyrics()
+      // Only finished lyrics that belong to the song playing NOW: never a previous song's while the next one loads.
+      const current = (status === 'synced' || status === 'plain') && key === liveKey()
+      // Nothing to copy: leave the clipboard alone and say so with a system notification (where supported).
+      if (!current || !lines.some((l) => l.text.trim())) {
+        if (Notification.isSupported()) new Notification({ title: 'No lyrics to copy', body: 'This song has no loaded lyrics.', silent: true }).show()
+        return
+      }
+      // Plain lyrics carry time -1, so they are joined as text instead of getting invented timestamps.
+      const text = status === 'synced' ? toLrc(lines) : lines.map((l) => l.text).join('\n')
+      // The write is asynchronous and can be refused by the OS: log that instead of leaving a rejection unhandled.
+      await Promise.resolve(clipboard.writeText(text)).catch((err) => ctx.log('copying lyrics failed', err))
+    }
+
     ctx.registerCommands([
+      // Palette entry for the copy action above; copyLyrics handles its own write failure.
+      { id: 'lyrics:copy', group: 'Lyrics', title: 'Lyrics: copy to clipboard', keywords: 'copy lrc text export', run: () => void copyLyrics() },
       { id: 'lyrics:toggle', group: 'Lyrics', title: 'Lyrics: show / hide side panel', keywords: 'words karaoke', run: () => windows.toggleLyrics() },
       { id: 'lyrics:full', group: 'Lyrics', title: 'Lyrics: full window', run: () => { ctx.settings.set({ mode: 'full', cinema: false }); windows.openLyrics() } },
       { id: 'lyrics:panel', group: 'Lyrics', title: 'Lyrics: side panel', run: () => { ctx.settings.set({ mode: 'panel', cinema: false }); windows.openLyrics() } },
