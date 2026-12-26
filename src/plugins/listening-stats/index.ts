@@ -7,6 +7,7 @@ import { execInPage } from '../../main/page-injector'
 import { isTrustedRendererUrl } from '../../main/windows/window-manager'
 import { IPC } from '../../shared/constants'
 import { listeningCsv } from '../../shared/listening-csv'
+import { parseHistoryLines, serializePlay } from '../../shared/listening'
 import { computeRecap, parseRangeRequest } from '../../shared/recap'
 import { parseTakeoutHistory } from '../../shared/takeout'
 import type { ImportOutcome } from '../../shared/types'
@@ -138,7 +139,9 @@ export const listeningStatsPlugin: PluginDefinition = {
         // Stop here unless the user confirmed a destination in the save dialog.
         if (picked.canceled || !picked.filePath) return // cancelled or no path: read and write nothing
         // Taken before the read, so a listen that ends while the file is being read is not missed ...
-        const pending = counter.pending()
+        const live = counter.pending()
+        // Round-trip it through the stored line format, so this row gets the same text cleanup and limits as saved ones.
+        const [pending] = live ? parseHistoryLines(serializePlay(live)) : []
         const plays = await history.readAll()
         const unsaved = pending && !plays.some((p) => p.videoId === pending.videoId && p.playedAt === pending.playedAt) // ... or doubled
         await writeFile(picked.filePath, listeningCsv(unsaved ? [...plays, pending] : plays), 'utf8')
