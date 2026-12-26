@@ -8,6 +8,7 @@ import { Popover } from '../src/renderer/components/Popover'
 import { SettingsModal } from '../src/renderer/components/SettingsModal'
 import type { PluginInfo } from '../src/shared/types'
 
+/** The mounted React root and its container, replaced for every test. */
 let root: Root
 let host: HTMLElement
 /** The plugin status the fake bridge reports; set by `show`. */
@@ -52,7 +53,9 @@ const CASES = [
   { name: 'distinct labels while fading', status: { mode: '1 song', remaining: '0:07', fading: true }, line: 'Fading out… · 1 song', badge: '⏾ 1 song · 0:07 left · fading' }
 ]
 
+// Every status is checked in both windows, so their wording cannot drift apart unnoticed.
 describe('running sleep timer text', () => {
+  // The popover shows the remaining value large, with the fade state and mode on the line below.
   it.each(CASES)('popover: $name', async (c) => {
     await show(Popover, c.status)
     const figure = host.querySelector('.tabular-nums')! // the big figure; the line under it is its next sibling
@@ -60,6 +63,7 @@ describe('running sleep timer text', () => {
     expect(figure.nextElementSibling!.textContent).toBe(c.line)
   })
 
+  // The badge puts mode, remaining value and fade state on one line.
   it.each(CASES)('settings badge: $name', async (c) => {
     await show(SettingsModal, c.status)
     // The badge sits right after the plugin name in the card header.
