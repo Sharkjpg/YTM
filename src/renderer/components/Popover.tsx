@@ -280,6 +280,8 @@ function SleepPanel({ timer }: { timer?: PluginInfo }): React.JSX.Element {
         <div className="mb-4 rounded-xl border border-line bg-panel-2/60 p-4 text-center">
           <div className="text-[30px] font-semibold leading-none tabular-nums">{String(timer.status['remaining'] ?? '…')}</div>
           <div className="mt-1.5 text-muted">
+            {/* The line under the big figure says whether the music is already fading,
+             * then names the timer mode. */}
             {timer.status['fading'] === true ? 'Fading out…' : 'until playback stops'}
             {/* A song count is already the big figure above when it equals the mode, so the mode is not repeated. */}
             {timer.status['mode'] === timer.status['remaining'] ? '' : ` · ${String(timer.status['mode'] ?? '')}`}
