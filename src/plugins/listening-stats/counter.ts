@@ -64,16 +64,21 @@ export class PlayCounter {
 
   /** Ends the current listen: written if it qualified, dropped (a skip) if it did not. Safe to call at any time. */
   flush(): void {
-    const t = this.track
-    if (t && this.qualified) {
-      this.sink({ ...t, playedAt: this.startedAt || this.now(), listenedSeconds: Math.round(this.played), duration: Math.round(t.duration), source: 'live' })
-    }
+    const play = this.pending()
+    if (play) this.sink(play) // only a counted listen is written
     this.videoId = ''
     this.track = null
     this.qualified = false
     this.played = 0
     this.startedAt = 0
     this.lastTime = 0
+  }
+
+  /** The counted listen not yet written, or null. Read-only: the listen keeps running (export must not split it). */
+  pending(): PlayRecord | null {
+    const t = this.track
+    if (!t || !this.qualified) return null // no track, or not listened long enough: nothing is waiting
+    return { ...t, playedAt: this.startedAt || this.now(), listenedSeconds: Math.round(this.played), duration: Math.round(t.duration), source: 'live' }
   }
 
   /**

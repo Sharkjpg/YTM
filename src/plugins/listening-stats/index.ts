@@ -1,11 +1,12 @@
 import { dialog, ipcMain } from 'electron'
 import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron'
 import { statSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { execInPage } from '../../main/page-injector'
 import { isTrustedRendererUrl } from '../../main/windows/window-manager'
 import { IPC } from '../../shared/constants'
+import { listeningCsv } from '../../shared/listening-csv'
 import { computeRecap, parseRangeRequest } from '../../shared/recap'
 import { parseTakeoutHistory } from '../../shared/takeout'
 import type { ImportOutcome } from '../../shared/types'
@@ -129,6 +130,26 @@ export const listeningStatsPlugin: PluginDefinition = {
       refreshStatus()
     }
 
+    // Saves the history as CSV where the user chooses; it only reads the statistics.
+    const exportCsv = async (): Promise<void> => {
+      const options = { title: 'Export listening history', defaultPath: 'listening-history.csv', filters: [{ name: 'CSV', extensions: ['csv'] }] }
+      try {
+        const picked = windows.mainWindow ? await dialog.showSaveDialog(windows.mainWindow, options) : await dialog.showSaveDialog(options) // modal if there is a window
+        if (picked.canceled || !picked.filePath) return // cancelled or no path: read and write nothing
+        // Taken before the read, so a listen that ends while the file is being read is not missed ...
+        const pending = counter.pending()
+        const plays = await history.readAll()
+        const unsaved = pending && !plays.some((p) => p.videoId === pending.videoId && p.playedAt === pending.playedAt) // ... or doubled
+        await writeFile(picked.filePath, listeningCsv(unsaved ? [...plays, pending] : plays), 'utf8')
+        lastMessage = 'Listening history exported'
+      // A failed read or write is logged and shown in the plugin status instead of rejecting the command.
+      } catch (err) {
+        ctx.log('could not export the listening history', err instanceof Error ? err.message : err)
+        lastMessage = 'Export failed: the CSV file could not be saved'
+      }
+      refreshStatus() // shows success or failure in the plugin status
+    }
+
     ctx.onAction(async (actionId) => {
       if (actionId === 'open-recap') windows.openRecap()
       else if (actionId === 'import-takeout') {
@@ -139,7 +160,8 @@ export const listeningStatsPlugin: PluginDefinition = {
     })
 
     ctx.registerCommands([
-      { id: 'recap:open', title: 'Open Listening Recap', group: 'App', keywords: 'stats statistics wrapped top songs artists minutes history', run: () => windows.openRecap() }
+      { id: 'recap:open', title: 'Open Listening Recap', group: 'App', keywords: 'stats statistics wrapped top songs artists minutes history', run: () => windows.openRecap() },
+      { id: 'listening:export', title: 'Export listening history', group: 'App', keywords: 'csv spreadsheet excel save stats', run: exportCsv } // palette entry for the export above
     ])
 
     // ---- the Recap window (and only it) may query the history or start an import
