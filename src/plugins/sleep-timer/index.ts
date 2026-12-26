@@ -13,6 +13,7 @@ const OPTIONS = [
   { value: '90', label: '1.5 hours' },
   { value: '120', label: '2 hours' },
   { value: 'track', label: 'End of current track' },
+  ...[2, 3, 5].map((n) => ({ value: `songs:${n}`, label: `Stop after ${n} songs` })),
   { value: 'custom', label: 'Custom (minutes below)' }
 ]
 
@@ -24,6 +25,8 @@ const AFTER = [
 
 export function toMode(value: string, customMinutes = 30): SleepMode {
   if (value === 'track') return { kind: 'end-of-track' }
+  // 'songs:N' counts the current song as the first of N.
+  if (value.startsWith('songs:')) return { kind: 'tracks', count: Number(value.slice(6)) }
   return { kind: 'minutes', minutes: value === 'custom' ? customMinutes : Number(value) }
 }
 
@@ -54,7 +57,7 @@ export const sleepTimerPlugin: PluginDefinition = {
       now: () => Date.now(),
       getState: () => {
         const s = store.getState()
-        return { videoId: s.videoId, duration: s.duration, currentTime: s.currentTime, volume: s.volume }
+        return { videoId: s.videoId, duration: s.duration, currentTime: s.currentTime, volume: s.volume, isAd: s.isAd }
       },
       setVolume: (v) => provider().setVolume(v).catch(() => undefined),
       pause: () => provider().pause().catch(() => undefined),
@@ -73,13 +76,15 @@ export const sleepTimerPlugin: PluginDefinition = {
         clearInterval(interval)
         interval = null
       }
+      // Song counts show how many songs are left until the last one has a known time.
+      const songs = s.mode?.kind === 'tracks' ? `${s.mode.count} ${s.mode.count === 1 ? 'song' : 'songs'}` : null
       if (!s.active) ctx.setStatus({})
       else
         ctx.setStatus({
           active: true,
-          remaining: s.remainingSeconds === null ? 'waiting for track…' : fmt(s.remainingSeconds),
+          remaining: s.remainingSeconds === null ? (songs ?? 'waiting for track…') : fmt(s.remainingSeconds),
           fading: s.fading,
-          mode: s.mode?.kind === 'end-of-track' ? 'End of track' : `${s.mode?.kind === 'minutes' ? s.mode.minutes : ''} min`
+          mode: songs ?? (s.mode?.kind === 'end-of-track' ? 'End of track' : `${s.mode?.kind === 'minutes' ? s.mode.minutes : ''} min`)
         })
     })
 
